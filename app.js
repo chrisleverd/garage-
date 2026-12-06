@@ -234,8 +234,8 @@
     const al = alertes();
     const nR = echeances().length;
     vue.innerHTML = `<div class="accueil-haut">
-      ${nbAValider ? `<a class="bandeau lien-bandeau" href="#valider"><b>${nbAValider} facture${nbAValider > 1 ? "s" : ""} à valider</b><span>›</span></a>` : ""}
-      <div class="actions trois"><a class="btn" href="#importer">Importer des factures</a>
+      ${nbAValider ? `<a class="bandeau lien-bandeau" href="#valider"><b>${nbAValider} document${nbAValider > 1 ? "s" : ""} à valider</b><span>›</span></a>` : ""}
+      <div class="actions trois"><a class="btn" href="#importer">Importer des documents</a>
       <a class="btn second" href="#rappels">Rappels${nR ? ` (${nR})` : ""}</a></div>
       <form id="fRech"><input id="chercher" type="search" placeholder="Rechercher : embrayage, Dupont…" aria-label="Rechercher"></form>
       ${al.length ? `<h2>À surveiller</h2>${al.map((a) => `<div class="alerte ${a.n}"><b>${esc(a.v.nom)}</b> — ${esc(a.t)}</div>`).join("")}` : ""}
@@ -521,28 +521,94 @@
     achat: "achat", expertise: "expertise", pieces: "reparation", pièces: "reparation", autre: "autre" };
 
   // Lecture « à l'ancienne » du texte, si l'IA n'a rien donné
+  const MARQUES = ["ALFA ROMEO", "ASTON MARTIN", "AUSTIN HEALEY", "AUSTIN", "AUDI", "AUTOBIANCHI", "BENTLEY", "BMW", "BUGATTI", "CADILLAC",
+    "CHEVROLET", "CHRYSLER", "CITROEN", "CITROËN", "DATSUN", "DE TOMASO", "DELAGE", "DELAHAYE", "DODGE", "FACEL VEGA", "FERRARI", "FIAT",
+    "FORD", "HONDA", "HOTCHKISS", "JAGUAR", "JEEP", "LAMBORGHINI", "LANCIA", "LAND ROVER", "LOTUS", "MASERATI", "MATRA", "MAZDA",
+    "MERCEDES-BENZ", "MERCEDES BENZ", "MERCEDES", "MG", "MINI", "MORGAN", "MORRIS", "NISSAN", "OPEL", "PANHARD", "PEUGEOT", "PORSCHE",
+    "RENAULT", "ROLLS-ROYCE", "ROLLS ROYCE", "ROVER", "SAAB", "SIMCA", "SUNBEAM", "TALBOT", "TOYOTA", "TRIUMPH", "VOLKSWAGEN", "VW",
+    "VOLVO", "ALPINE"];
+  const MARQUES_ECRITURE = { CITROEN: "Citroën", "CITROËN": "Citroën", "MERCEDES-BENZ": "Mercedes-Benz", "MERCEDES BENZ": "Mercedes-Benz",
+    "ROLLS ROYCE": "Rolls-Royce", "ROLLS-ROYCE": "Rolls-Royce", "ALFA ROMEO": "Alfa Romeo", "DE TOMASO": "De Tomaso" };
+  const joliMarque = (m) => {
+    m = String(m || "").trim().toUpperCase();
+    if (!m) return "";
+    if (MARQUES_ECRITURE[m]) return MARQUES_ECRITURE[m];
+    if (m.length <= 3) return m;
+    return m.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (a, sep, c) => sep + c.toUpperCase());
+  };
+  const DATE_RE = "(\\d{1,2}\\s*[\\/.\\-]\\s*\\d{1,2}\\s*[\\/.\\-]\\s*\\d{2,4})";
+  const apres = (t, etiquette, valeur = "([^\\n]{2,40})") => {
+    const m = t.match(new RegExp(etiquette + "\\s*[:\\-]?\\s*" + valeur, "i"));
+    return m ? m[1].trim() : "";
+  };
+  const propre = (s, max = 24) => String(s || "").toUpperCase().replace(/[^A-Z0-9\-\/ ]/g, "").replace(/\s{2,}/g, " ").trim().slice(0, max);
+
   function analyserTexte(texte) {
     const t = String(texte || "");
+    const T = t.toUpperCase();
     const lignes = t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const r = {};
-    r.date = lireDate(lignes.find((l) => /date|factur/i.test(l) && lireDate(l))) || lireDate(t);
-    // Montant : la plus grande valeur sur une ligne « total / TTC / net à payer »
+
+    // Type de document
+    r.type_document = /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE|\bD\.\s?1\b.*\n?.*\bD\.\s?3\b/.test(T) ? "carte_grise"
+      : /CONTR[ÔO]LE TECHNIQUE|PROC[ÈE]S[- ]VERBAL/.test(T) ? "controle_technique"
+      : /ATTESTATION D.?ASSURANCE|CARTE VERTE|CERTIFICAT D.?ASSURANCE|M[ÉE]MO V[ÉE]HICULE ASSUR/.test(T) ? "assurance"
+      : "facture";
+
+    // Numéro de châssis : VIN moderne (17 caractères) ou numéro de série ancien après son étiquette
+    const vin17 = T.replace(/[ \u202f]/g, " ").match(/\b([A-HJ-NPR-Z0-9]{17})\b/);
+    const vinEtiq = apres(t, "(?:\\bE\\.|\\bE\\s(?=[A-Z0-9]{5,})|n[°o]\\s*(?:de\\s*)?(?:s[ée]rie|ch[âa]ssis|d'identification)|num[ée]ro\\s+(?:de\\s+)?(?:s[ée]rie|ch[âa]ssis|d'identification)|ch[âa]ssis|\\bVIN)", "([A-Z0-9][A-Z0-9\\-\\/ ]{3,22})");
+    r.vin = vin17 ? vin17[1] : propre(vinEtiq.split(/\s{2,}|\s(?=[A-Z][a-z])/)[0], 22);
+    r.numero_moteur = propre(apres(t, "(?:n[°o]\\s*(?:de\\s*)?moteur|moteur\\s*n[°o]|num[ée]ro\\s+(?:de\\s+)?moteur|type\\s+moteur)", "([A-Z0-9][A-Z0-9\\-\\/ ]{2,20})"), 20);
+
+    // Immatriculation
+    const etiqA = apres(t, "\\bA\\.", "([A-Z0-9][A-Z0-9 \\-]{4,12})");
+    const im = (etiqA + " " + T).match(/\b([A-Z]{2})[\s-]?(\d{3})[\s-]?([A-Z]{2})\b/) || T.match(/\b(\d{1,4})\s?([A-Z]{1,3})\s?(\d{2}|2A|2B)\b/);
+    r.immatriculation = im ? im.slice(1).join("-") : "";
+
+    // Marque, modèle (carte grise : D.1, D.3 ; sinon nom de marque connu dans le texte)
+    let marque = propre(apres(t, "\\bD\\.\\s?1\\.?", "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ \\-]{1,25})"), 25);
+    if (!marque) marque = MARQUES.find((m) => new RegExp(`\\b${m}\\b`).test(T.normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || new RegExp(`\\b${m}\\b`).test(T)) || "";
+    r.marque = joliMarque(marque);
+    let modele = apres(t, "\\bD\\.\\s?3\\.?", "([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ \\-\\.]{0,30})")
+      || apres(t, "\\bmod[èe]le\\b", "([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ \\-\\.]{0,30})");
+    if (!modele && marque) {
+      const ligne = lignes.find((l) => l.toUpperCase().includes(marque));
+      if (ligne) modele = (ligne.toUpperCase().split(marque)[1] || "").replace(/^[\s:\-]+/, "")
+        .split(/\s{2,}|[,;]|\s\d+[,.]\d{2}|\s(?:IMMAT\w*|N°|KM|DU|LE|DE|EN)\b/)[0].split(/\s+/).slice(0, 3).join(" ");
+    }
+    modele = String(modele || "").replace(/\s{2,}.*$/, "");
+    r.modele = String(modele || "").trim().slice(0, 30);
+
+    // Première mise en circulation (B sur la carte grise) → année
+    const b = apres(t, "(?:\\bB\\.|1(?:[èe]re|ère)\\s+(?:mise\\s+en\\s+circulation|immatriculation)|premi[èe]re\\s+(?:mise\\s+en\\s+circulation|immatriculation)|mise\\s+en\\s+circulation)", DATE_RE);
+    r.date_premiere_immatriculation = lireDate(b);
+    const an = r.date_premiere_immatriculation ? r.date_premiere_immatriculation.slice(0, 4) : (t.match(/(?:ann[ée]e|mod[èe]le)\s*[:\-]?\s*(19[0-9]{2}|20[0-2][0-9])/i) || [])[1];
+    r.annee = an ? Number(an) : null;
+    r.collection = r.type_document === "carte_grise" && /COLLECTION/.test(T);
+
+    // Échéances
+    r.prochain_ct = lireDate(apres(t, "(?:date\\s+limite[^\\n\\d]{0,40}|prochain\\s+contr[ôo]le[^\\n\\d]{0,40}|avant\\s+le)", DATE_RE));
+    r.echeance_assurance = r.type_document === "assurance" ? lireDate(apres(t, "(?:\\bau\\b|jusqu'au|valable\\s+jusqu'au|fin\\s+de\\s+validit[ée])", DATE_RE)) : "";
+
+    // Facture : date, montant, km, garage, titre
+    r.date = lireDate(lignes.find((l) => /date|factur|le\s+\d/i.test(l) && lireDate(l))) || lireDate(t);
     const montants = [];
     for (const l of lignes) if (/total|ttc|net\s*à\s*payer|montant\s*d[uû]|à\s*payer/i.test(l)) {
-      for (const m of l.matchAll(/(\d{1,3}(?:[ . ]\d{3})*(?:[,.]\d{2})|\d+[,.]\d{2})/g)) {
-        const v = lireNombre(m[1]); if (v != null && v < 200000) montants.push(v);
+      for (const m of l.matchAll(/(\d{1,3}(?:[ .\u202f]\d{3})*(?:[,.]\d{2})|\d+[,.]\d{2})/g)) {
+        const v = lireNombre(m[1]); if (v != null && v < 500000) montants.push(v);
       }
     }
     r.montant = montants.length ? Math.max(...montants) : null;
-    const k = t.match(/(\d{1,3}(?:[ . ]?\d{3})+|\d{4,6})\s*km\b/i) || t.match(/kilom[ée]trage\D{0,12}(\d[\d . ]{2,8})/i);
-    r.km = k ? lireNombre(k[1].replace(/[ . ]/g, "")) : null;
-    const im = t.toUpperCase().match(/\b([A-Z]{2})[\s-]?(\d{3})[\s-]?([A-Z]{2})\b/) || t.toUpperCase().match(/\b(\d{1,4})\s?([A-Z]{1,3})\s?(\d{2}|2A|2B)\b/);
-    r.immatriculation = im ? im.slice(1).join("-") : "";
-    r.garage = (lignes.find((l) => /[a-z]{3}/i.test(l) && !/factur|devis|date|page|tél|tel\b|siret|n°/i.test(l)) || "").slice(0, 60);
+    const k = t.match(/(\d{1,3}(?:[ .\u202f]?\d{3})+|\d{4,6})\s*km\b/i) || t.match(/kilom[ée]trage\D{0,15}(\d[\d .\u202f]{2,8})/i);
+    r.km = k ? lireNombre(k[1].replace(/[ .\u202f]/g, "")) : null;
+    r.garage = r.type_document === "carte_grise" ? "" : (lignes.find((l) => /[a-z]{3}/i.test(l) && !/factur|devis|date|page|tél|tel\b|siret|n°|certificat|r[ée]publique/i.test(l)) || "").slice(0, 60);
     const article = lignes.find((l) => /[a-zé]{3}.*\d+[,.]\d{2}/i.test(l) && !/total|ttc|tva|net|payer|montant|sous-total|remise/i.test(l));
-    r.titre = /contr[ôo]le\s+technique/i.test(t) ? "Contrôle technique" : /vidange/i.test(t) ? "Vidange"
-      : article ? article.replace(/\s*\d[\d\s.]*[,.]\d{2}\s*€?\s*$/, "").trim().slice(0, 60) : "";
-    r.type = /contr[ôo]le\s+technique/i.test(t) ? "controle_technique" : /vidange|r[ée]vision|entretien/i.test(t) ? "entretien" : "reparation";
+    r.titre = r.type_document === "controle_technique" ? "Contrôle technique"
+      : r.type_document === "carte_grise" ? "Carte grise" : r.type_document === "assurance" ? "Attestation d'assurance"
+      : /vidange/i.test(t) ? "Vidange" : article ? article.replace(/\s*\d[\d\s.]*[,.]\d{2}\s*€?\s*$/, "").trim().slice(0, 60) : "";
+    r.type = r.type_document === "controle_technique" ? "controle_technique" : /vidange|r[ée]vision|entretien/i.test(t) ? "entretien" : "reparation";
+    if (r.type_document === "controle_technique") r.resultat_ct = /D[ÉE]FAVORABLE|CONTRE[- ]VISITE/.test(T) ? "défavorable" : /FAVORABLE/.test(T) ? "favorable" : "";
     return r;
   }
 
@@ -557,11 +623,19 @@
 
   function devinerVoiture(champs, texte) {
     const vs = actifs("vehicules");
+    const brut = String(texte || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    // 1. Numéro de châssis
+    const vin = normImmat(champs.vin);
+    for (const v of vs) {
+      const fv = normImmat(v.vin);
+      if (fv.length >= 5 && (fv === vin || brut.includes(fv))) return v.id;
+    }
+    // 2. Immatriculation
     const im = normImmat(champs.immatriculation);
     if (im) { const v = vs.find((x) => x.immatriculation && normImmat(x.immatriculation) === im); if (v) return v.id; }
-    const T = (String(texte || "") + " " + (champs.vehicule || "")).toUpperCase();
-    const imTexte = T.replace(/[^A-Z0-9]/g, "");
-    for (const v of vs) if (v.immatriculation && normImmat(v.immatriculation).length >= 6 && imTexte.includes(normImmat(v.immatriculation))) return v.id;
+    for (const v of vs) if (v.immatriculation && normImmat(v.immatriculation).length >= 6 && brut.includes(normImmat(v.immatriculation))) return v.id;
+    // 3. Marque et modèle cités
+    const T = (String(texte || "") + " " + [champs.vehicule, champs.marque, champs.modele].join(" ")).toUpperCase();
     let meilleur = null, score = 0;
     for (const v of vs) {
       let s = 0;
@@ -571,41 +645,72 @@
       if (s > score) { score = s; meilleur = v.id; }
     }
     if (meilleur && score >= 2) return meilleur;
-    return vs.length === 1 ? vs[0].id : "";
+    if (champs.type_document === "carte_grise" && (vin || im)) return "__nouvelle";
+    const identifiable = vin || im || champs.marque || champs.modele;
+    return vs.length === 1 && !identifiable ? vs[0].id : "";
   }
 
+  const TYPES_DOC = { facture: "Facture", controle_technique: "Contrôle technique", carte_grise: "Carte grise", assurance: "Assurance", autre: "Autre document" };
   function preparer(element) {
     const ia = analyserIA(element.extraction) || {};
     const bas = analyserTexte(element.texte);
+    const choix = (...xs) => xs.find((x) => x !== undefined && x !== null && x !== "" && x !== "null");
+    const td = String(ia.type_document || "").toLowerCase().replace(/\s+/g, "_");
     const c = {
+      type_document: TYPES_DOC[td] ? td : bas.type_document,
       date: lireDate(ia.date) || bas.date || aujourdhui(),
-      garage: (ia.garage || ia.fournisseur || bas.garage || "").toString().slice(0, 80),
-      cout: lireNombre(ia.montant_ttc ?? ia.montant ?? ia.total) ?? bas.montant,
-      km: lireNombre(ia.kilometrage ?? ia.km) ?? bas.km,
-      immatriculation: ia.immatriculation || bas.immatriculation || "",
+      garage: String(choix(ia.garage, ia.fournisseur, bas.garage) || "").slice(0, 80),
+      cout: lireNombre(choix(ia.montant_ttc, ia.montant, ia.total)) ?? bas.montant,
+      km: lireNombre(choix(ia.kilometrage, ia.km)) ?? bas.km,
+      immatriculation: String(choix(ia.immatriculation, bas.immatriculation) || ""),
+      vin: propre(choix(ia.vin, ia.numero_chassis, ia.chassis, bas.vin), 22),
+      numero_moteur: propre(choix(ia.numero_moteur, bas.numero_moteur), 20),
+      marque: joliMarque(choix(ia.marque, bas.marque)),
+      modele: String(choix(ia.modele, bas.modele) || ""),
+      annee: Number(choix(ia.annee, bas.annee)) || null,
+      date_premiere_immatriculation: lireDate(ia.date_premiere_immatriculation) || bas.date_premiere_immatriculation,
+      prochain_ct: lireDate(ia.prochain_ct) || bas.prochain_ct,
+      echeance_assurance: lireDate(ia.echeance_assurance) || bas.echeance_assurance,
+      collection: ia.collection === true || bas.collection,
       vehicule: ia.vehicule || "",
       type: TYPES_IA[String(ia.type || "").toLowerCase()] || bas.type,
-      titre: (ia.titre || ia.resume || bas.titre || "").toString().slice(0, 100),
-      description: Array.isArray(ia.pieces) ? ia.pieces.join(", ") : (ia.pieces || ia.travaux || "").toString(),
-      lu_par_ia: !!element.extraction && !!analyserIA(element.extraction),
+      titre: String(choix(ia.titre, ia.resume, bas.titre) || "").slice(0, 100),
+      description: Array.isArray(ia.pieces) ? ia.pieces.join(", ") : String(choix(ia.pieces, ia.travaux) || ""),
+      lu_par_ia: !!analyserIA(element.extraction),
     };
-    if (!c.titre) c.titre = c.description ? c.description.split(/[,;\n]/)[0].slice(0, 60) : "Facture";
+    if (!c.annee && c.date_premiere_immatriculation) c.annee = Number(c.date_premiere_immatriculation.slice(0, 4));
+    if (c.type_document === "controle_technique") c.type = "controle_technique";
+    if (!c.titre) c.titre = c.description ? c.description.split(/[,;\n]/)[0].slice(0, 60) : TYPES_DOC[c.type_document];
     c.vehicule_id = devinerVoiture(c, element.texte);
     return c;
   }
 
+  // Empreinte d'un document d'après son texte : évite d'importer deux fois le même
+  const empreinte = (texte, data) => {
+    let t = String(texte || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (t.length < 40) t = data ? "img" + String(data).length + String(data).slice(0, 3000) : "";
+    if (t.length < 40) return "";
+    let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+    return h.toString(36) + t.length;
+  };
   async function importerFichierRaccourci(fichier) {
     const brut = JSON.parse(await fichier.text());
     const liste = Array.isArray(brut) ? brut : brut.factures || [brut];
-    let n = 0;
+    const vus = new Set((await lire("meta", "documentsVus")) || []);
+    let n = 0, doublons = 0;
     for (const el of liste) {
       if (!el || (!el.data && !el.texte)) continue;
+      const e = empreinte(el.texte, el.data);
+      if (e && vus.has(e)) { doublons++; continue; }
+      if (e) vus.add(e);
       const type = el.type || (String(el.nom || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg");
       const blob = el.data ? deBase64(String(el.data).replace(/\s/g, ""), type) : null;
       await ecrire("aimporter", { id: nouvelId(), nom: el.nom || "facture", blob, texte: el.texte || "", champs: preparer(el), recu: Date.now() });
       n++;
     }
+    await ecrire("meta", [...vus], "documentsVus");
     await compterAValider();
+    importerFichierRaccourci.doublons = doublons;
     return n;
   }
   // Photo ou PDF choisi directement dans l'appli (sans raccourci : champs à remplir à la main)
@@ -615,10 +720,11 @@
   }
 
   function ecranImporter() {
-    entete("Importer des factures", "#");
+    entete("Importer des documents", "#");
     vue.innerHTML = `<div class="bandeau"><b>Avec le raccourci « Factures Garage »</b> (recommandé) : lancez-le depuis l'app Raccourcis
-      pour vos photos, ou depuis <b>Partager</b> sur une pièce jointe de mail. Il lit les factures dans l'iPhone et enregistre
-      le fichier <b>factures-garage.json</b>. Choisissez ce fichier ci-dessous.</div>
+      pour vos photos, ou depuis <b>Partager</b> sur une pièce jointe de mail. Factures, cartes grises, contrôles techniques,
+      attestations d'assurance : il les lit dans l'iPhone et enregistre le fichier <b>factures-garage.json</b>. Choisissez ce fichier ci-dessous.
+      Astuce : importez la <b>carte grise</b> d'une nouvelle voiture, sa fiche se remplit toute seule.</div>
       <label class="btn plein" style="position:relative">Choisir le fichier du raccourci
         <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <h2>Sans raccourci</h2>
@@ -626,11 +732,15 @@
       <label class="btn second plein" style="position:relative">Choisir des photos ou PDF
         <input type="file" id="fDirect" multiple accept="image/*,application/pdf" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <p id="msg" class="meta" aria-live="polite"></p>
-      ${nbAValider ? `<div class="actions"><a class="btn plein" href="#valider">Valider les ${nbAValider} facture${nbAValider > 1 ? "s" : ""} en attente</a></div>` : ""}`;
+      ${nbAValider ? `<div class="actions"><a class="btn plein" href="#valider">Valider les ${nbAValider} document${nbAValider > 1 ? "s" : ""} en attente</a></div>` : ""}`;
     $("#fJson").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
       $("#msg").textContent = "Lecture du fichier…";
-      try { const n = await importerFichierRaccourci(f); $("#msg").textContent = `${n} facture${n > 1 ? "s" : ""} prête${n > 1 ? "s" : ""} à valider.`; if (n) location.hash = "valider"; }
+      try {
+        const n = await importerFichierRaccourci(f), d = importerFichierRaccourci.doublons;
+        $("#msg").textContent = `${n} document${n > 1 ? "s" : ""} prêt${n > 1 ? "s" : ""} à valider${d ? `, ${d} déjà connu${d > 1 ? "s" : ""} ignoré${d > 1 ? "s" : ""}` : ""}.`;
+        if (n) location.hash = "valider";
+      }
       catch (err) { $("#msg").textContent = "Ce fichier n'a pas pu être lu : " + err.message; }
     };
     $("#fDirect").onchange = async (e) => {
@@ -641,62 +751,198 @@
     };
   }
 
+  // Champs de la fiche que l'appli peut remplir à partir d'un document
+  const CHAMPS_FICHE = [
+    ["vin", "N° de châssis", "text"], ["numero_moteur", "N° moteur", "text"], ["immatriculation", "Immatriculation", "text"],
+    ["marque", "Marque", "text"], ["modele", "Modèle", "text"], ["annee", "Année", "number"],
+    ["ct_prochain", "Prochain contrôle technique", "date"], ["assurance_echeance", "Échéance assurance", "date"]];
+  const valeursFiche = (c) => ({ vin: c.vin, numero_moteur: c.numero_moteur, immatriculation: c.immatriculation, marque: c.marque,
+    modele: c.modele, annee: c.annee, ct_prochain: c.prochain_ct, assurance_echeance: c.echeance_assurance });
+
+  function lignesFiche(c, vid) {
+    const v = vid && vid !== "__nouvelle" ? etat.vehicules.get(vid) : null;
+    const val = valeursFiche(c), out = [];
+    for (const [k, l, t] of CHAMPS_FICHE) {
+      const lu = val[k];
+      if (lu === null || lu === undefined || lu === "") continue;
+      const actuel = v ? v[k] : null;
+      const pareil = actuel != null && actuel !== "" && normImmat(actuel) === normImmat(lu);
+      if (pareil) { out.push(`<div class="meta">✓ ${l} : identique à la fiche</div>`); continue; }
+      const diff = actuel != null && actuel !== "";
+      out.push(`<div class="ligne-fiche"><label class="case"><input type="checkbox" name="maj_${k}" ${diff ? "" : "checked"}> ${l}</label>
+        <input name="val_${k}" type="${t}" value="${esc(lu)}" aria-label="${l}">
+        ${diff ? `<div class="avert">La fiche indique ${esc(t === "date" ? fr(actuel) : actuel)}${k === "vin" || k === "numero_moteur" ? " : numéro différent, à vérifier" : ""}</div>` : ""}</div>`);
+    }
+    if (c.collection && !(v && v.carte_grise_collection)) out.push(`<label class="case"><input type="checkbox" name="maj_collection" checked> Carte grise de collection</label>`);
+    return out.join("") || `<p class="meta">Rien de nouveau pour la fiche.</p>`;
+  }
+
+  // Voitures trouvées dans les documents en attente, pas encore dans le garage
+  const cleVoiture = (c) => normImmat(c.immatriculation) || normImmat(c.vin)
+    || (c.marque || c.modele ? normImmat(`${c.marque || ""}${c.modele || ""}`) : "");
+  function voituresTrouvees(liste) {
+    const groupes = new Map();
+    for (const x of liste) {
+      const c = x.champs;
+      if (c.vehicule_id && c.vehicule_id !== "__nouvelle") continue;
+      const cle = cleVoiture(c);
+      if (!cle || cle.length < 3) continue;
+      if (!groupes.has(cle)) groupes.set(cle, []);
+      groupes.get(cle).push(x);
+    }
+    // Regroupe ce qui partage un châssis ou une immatriculation sous des clés différentes
+    const res = [];
+    for (const docs of groupes.values()) {
+      const cg = docs.find((d) => d.champs.type_document === "carte_grise") || docs[0];
+      const pick = (k) => (docs.find((d) => d.champs.type_document === "carte_grise" && d.champs[k]) || docs.find((d) => d.champs[k]) || { champs: {} }).champs[k];
+      const v = { marque: pick("marque"), modele: pick("modele"), annee: pick("annee"), immatriculation: pick("immatriculation"), vin: pick("vin"),
+        numero_moteur: pick("numero_moteur"), collection: docs.some((d) => d.champs.collection), premiere: cg.champs.date_premiere_immatriculation, docs };
+      const mm = (o) => normImmat(`${o.marque || ""}${o.modele || ""}`);
+      const conflit = (r) => (v.vin && r.vin && normImmat(r.vin) !== normImmat(v.vin)) || (v.immatriculation && r.immatriculation && normImmat(r.immatriculation) !== normImmat(v.immatriculation));
+      const autre = res.find((r) => (v.vin && normImmat(r.vin) === normImmat(v.vin)) || (v.immatriculation && normImmat(r.immatriculation) === normImmat(v.immatriculation))
+        || (v.modele && mm(v).length > 3 && mm(r) === mm(v) && !conflit(r)));
+      if (autre) { autre.docs.push(...docs); for (const k of ["marque", "modele", "annee", "immatriculation", "vin", "numero_moteur"]) autre[k] = autre[k] || v[k]; }
+      else res.push(v);
+    }
+    return res.filter((v) => v.marque || v.modele || v.immatriculation || v.vin)
+      .map((v) => ({ ...v, carteGrise: v.docs.some((d) => d.champs.type_document === "carte_grise") }))
+      .sort((a, b) => (b.carteGrise - a.carteGrise) || (b.docs.length - a.docs.length));
+  }
+  async function creerVoitureTrouvee(v) {
+    const nv = { id: nouvelId(), nom: [v.marque, v.modele].filter(Boolean).join(" ") || v.immatriculation || "Nouvelle voiture",
+      marque: v.marque || null, modele: v.modele || null, annee: v.annee || null, immatriculation: v.immatriculation || null,
+      vin: v.vin || null, numero_moteur: v.numero_moteur || null, moteur_origine: 1, carte_grise_collection: v.collection ? 1 : 0,
+      notes: v.premiere ? `1re mise en circulation : ${fr(v.premiere)}` : null };
+    await sauver("vehicules", nv);
+    // Rattache à nouveau tous les documents en attente : ceux de cette voiture la trouvent maintenant
+    for (const x of await req(magasin("aimporter").getAll())) {
+      const id = devinerVoiture(x.champs, x.texte);
+      if (id !== x.champs.vehicule_id && (!x.champs.vehicule_id || x.champs.vehicule_id === "__nouvelle")) {
+        x.champs.vehicule_id = id; await ecrire("aimporter", x);
+      }
+    }
+  }
+
   const urlsValider = [];
   async function ecranValider() {
-    entete("Factures à valider", "#");
+    entete("Documents à valider", "#");
     urlsValider.splice(0).forEach((u) => URL.revokeObjectURL(u));
     const liste = (await req(magasin("aimporter").getAll())).sort((a, b) => a.recu - b.recu);
     if (location.hash !== "#valider") return;
     if (!liste.length) {
-      vue.innerHTML = `<p class="vide">Aucune facture en attente.</p><div class="actions"><a class="btn plein" href="#importer">Importer des factures</a></div>`;
+      vue.innerHTML = `<p class="vide">Aucun document en attente.</p><div class="actions"><a class="btn plein" href="#importer">Importer des documents</a></div>`;
       return;
     }
     const vs = actifs("vehicules");
-    const opts = (choisi) => `<option value="">— Choisir la voiture —</option>` + vs.map((v) => `<option value="${v.id}" ${v.id === choisi ? "selected" : ""}>${esc(v.nom)}</option>`).join("");
-    vue.innerHTML = `<p class="meta">${liste.length} facture${liste.length > 1 ? "s" : ""} en attente. Vérifiez puis validez : elles rejoignent la chronologie de la voiture, avec la facture jointe.</p>
+    const opts = (choisi) => `<option value="">— Choisir la voiture —</option>` + vs.map((v) => `<option value="${v.id}" ${v.id === choisi ? "selected" : ""}>${esc(v.nom)}</option>`).join("")
+      + `<option value="__nouvelle" ${choisi === "__nouvelle" ? "selected" : ""}>+ Nouvelle voiture (d'après ce document)</option>`;
+    const trouvees = voituresTrouvees(liste);
+    vue.innerHTML = `${trouvees.length ? `<h2>Véhicules trouvés dans vos documents (${trouvees.length})</h2>
+      <p class="meta">Cochez uniquement <b>vos</b> voitures. Les plus documentées sont en haut.</p>
+      <form id="fTrouvees"><div class="grille-voitures">${trouvees.map((v, i) => `<label class="carte choix-voiture">
+        <input type="checkbox" name="v${i}" ${v.carteGrise && i < 8 ? "checked" : ""}>
+        <span><b>${esc([v.marque, v.modele].filter(Boolean).join(" ") || "Véhicule")}</b>
+        <span class="meta" style="display:block">${esc([v.annee, v.immatriculation, v.vin ? "châssis " + v.vin : ""].filter(Boolean).join(" · "))}</span>
+        <span class="meta" style="display:block">${v.docs.length} document${v.docs.length > 1 ? "s" : ""}${v.carteGrise ? " · carte grise trouvée" : ""}${v.collection ? " · collection" : ""}</span></span>
+      </label>`).join("")}</div>
+      <label class="case"><input type="checkbox" name="ecarter" checked> Écarter les documents des véhicules non cochés</label>
+      <div class="actions"><button class="btn plein" id="creerCochees">Créer les voitures cochées</button></div></form>
+      <h2>Documents à valider</h2>` : ""}
+      <p class="meta">${liste.length} document${liste.length > 1 ? "s" : ""} en attente. Vérifiez puis validez : les factures rejoignent la chronologie, et la fiche de la voiture est complétée avec ce que vous cochez.</p>
       <div class="grille-factures">${liste.map((x) => {
         const c = x.champs, url = x.blob ? URL.createObjectURL(x.blob) : "";
         if (url) urlsValider.push(url);
         const image = x.blob && x.blob.type.startsWith("image/");
+        const avecEvt = !["carte_grise", "assurance", "autre"].includes(c.type_document);
         return `<form class="carte facture" data-id="${x.id}">
-          <div class="apercu-facture">${image ? `<img src="${url}" alt="Facture ${esc(x.nom)}">` : `<div class="pdf">${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
-          <p class="meta">${c.lu_par_ia ? "✓ Lue par Apple Intelligence" : x.texte ? "Lue automatiquement (à vérifier)" : "À remplir"}</p>
-          <label>Voiture<select name="vehicule_id" required>${opts(c.vehicule_id)}</select></label>
-          <div class="deux"><label>Date<input type="date" name="date" value="${esc(c.date)}" required></label>
-          <label>Type<select name="type">${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
-          <label>Titre<input name="titre" value="${esc(c.titre)}" required></label>
-          <label>Pièces, travaux<textarea name="description">${esc(c.description)}</textarea></label>
-          <div class="deux"><label>Montant TTC (€)<input name="cout" type="number" step="0.01" inputmode="decimal" value="${c.cout ?? ""}"></label>
-          <label>Kilométrage<input name="km" type="number" inputmode="numeric" value="${c.km ?? ""}"></label></div>
-          <label>Garage<input name="garage" value="${esc(c.garage)}"></label>
-          ${x.texte ? `<details><summary class="meta">Texte lu sur la facture</summary><pre class="texte-lu">${esc(x.texte.slice(0, 3000))}</pre></details>` : ""}
+          <div class="apercu-facture">${image ? `<img src="${url}" alt="Document ${esc(x.nom)}">` : `<div class="pdf">${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
+          <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}</p>
+          <div class="deux"><label>Document<select name="type_document">${Object.entries(TYPES_DOC).map(([k, l]) => `<option value="${k}" ${k === c.type_document ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+          <label>Voiture<select name="vehicule_id" required>${opts(c.vehicule_id)}</select></label></div>
+          <fieldset class="bloc-evt" ${avecEvt ? "" : "hidden"}><legend class="meta">Intervention à ajouter à la chronologie</legend>
+            <div class="deux"><label>Date<input type="date" name="date" value="${esc(c.date)}"></label>
+            <label>Type<select name="type">${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+            <label>Titre<input name="titre" value="${esc(c.titre)}"></label>
+            <label>Pièces, travaux<textarea name="description">${esc(c.description)}</textarea></label>
+            <div class="deux"><label>Montant TTC (€)<input name="cout" type="number" step="0.01" inputmode="decimal" value="${c.cout ?? ""}"></label>
+            <label>Kilométrage<input name="km" type="number" inputmode="numeric" value="${c.km ?? ""}"></label></div>
+            <label>Garage<input name="garage" value="${esc(c.garage)}"></label></fieldset>
+          <fieldset><legend class="meta">Informations du véhicule trouvées</legend><div class="zone-fiche">${lignesFiche(c, c.vehicule_id)}</div></fieldset>
+          ${x.texte ? `<details><summary class="meta">Texte lu sur le document</summary><pre class="texte-lu">${esc(x.texte.slice(0, 3000))}</pre></details>` : ""}
           <div class="deux"><button class="btn">Valider</button><button type="button" class="btn danger" data-ignorer>Ignorer</button></div>
         </form>`; }).join("")}</div>`;
+
+    if (trouvees.length) $("#fTrouvees").onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target), cochees = trouvees.filter((v, i) => fd.get("v" + i));
+      const autres = trouvees.filter((v, i) => !fd.get("v" + i));
+      if (!cochees.length && !confirm("Aucune voiture cochée. Continuer ?")) return;
+      if (fd.get("ecarter") && autres.length && !confirm(`Écarter ${autres.reduce((n, v) => n + v.docs.length, 0)} document(s) de ${autres.length} véhicule(s) non coché(s) ?`)) return;
+      $("#creerCochees").disabled = true;
+      if (fd.get("ecarter")) for (const v of autres) for (const d of v.docs) await effacer("aimporter", d.id);
+      for (const v of cochees) await creerVoitureTrouvee(v);
+      await compterAValider(); ecranValider();
+    };
     vue.querySelectorAll("form.facture").forEach((f) => {
+      const x = liste.find((y) => y.id === f.dataset.id);
+      f.querySelector("[name=vehicule_id]").onchange = (e) => { f.querySelector(".zone-fiche").innerHTML = lignesFiche(x.champs, e.target.value); };
+      f.querySelector("[name=type_document]").onchange = (e) => { f.querySelector(".bloc-evt").hidden = ["carte_grise", "assurance", "autre"].includes(e.target.value); };
       f.onsubmit = async (e) => {
         e.preventDefault();
-        const x = liste.find((y) => y.id === f.dataset.id), fd = new FormData(f);
-        if (!fd.get("vehicule_id")) { alert("Choisissez la voiture concernée."); return; }
+        const fd = new FormData(f), td = fd.get("type_document");
+        let vid = fd.get("vehicule_id");
+        if (!vid) { alert("Choisissez la voiture concernée."); return; }
+        const avecEvt = !["carte_grise", "assurance", "autre"].includes(td);
+        if (avecEvt && !fd.get("titre").trim()) { alert("Donnez un titre à l'intervention."); return; }
         f.querySelector("button").disabled = true;
-        const vid = fd.get("vehicule_id");
-        const evt = { id: nouvelId(), vehicule_id: vid, date: fd.get("date"), type: fd.get("type"), titre: fd.get("titre").trim(),
-          description: fd.get("description").trim() || null, cout: nombre(fd.get("cout")), km: nombre(fd.get("km")), garage: fd.get("garage").trim() || null };
-        await sauver("evenements", evt);
+
+        // 1. Fiche de la voiture : création ou complément avec les champs cochés
+        const maj = {};
+        for (const [k, , t] of CHAMPS_FICHE) if (fd.get("maj_" + k)) {
+          const val = String(fd.get("val_" + k) || "").trim();
+          if (val) maj[k] = t === "number" ? nombre(val) : val;
+        }
+        if (fd.get("maj_collection")) maj.carte_grise_collection = 1;
+        if (vid === "__nouvelle") {
+          const nv = { id: nouvelId(), nom: [maj.marque || x.champs.marque, maj.modele || x.champs.modele].filter(Boolean).join(" ") || "Nouvelle voiture",
+            moteur_origine: 1, carte_grise_collection: 0, ...maj };
+          if (x.champs.date_premiere_immatriculation) nv.notes = `1re mise en circulation : ${fr(x.champs.date_premiere_immatriculation)}`;
+          await sauver("vehicules", nv);
+          vid = nv.id;
+        } else if (Object.keys(maj).length) {
+          await sauver("vehicules", { ...etat.vehicules.get(vid), ...maj });
+        }
+
+        // 2. Intervention dans la chronologie (factures, contrôles techniques)
+        let evt = null;
+        if (avecEvt) {
+          evt = { id: nouvelId(), vehicule_id: vid, date: fd.get("date") || aujourdhui(), type: fd.get("type"), titre: fd.get("titre").trim(),
+            description: fd.get("description").trim() || null, cout: nombre(fd.get("cout")), km: nombre(fd.get("km")), garage: fd.get("garage").trim() || null };
+          await sauver("evenements", evt);
+        }
+
+        // 3. Le document lui-même
         if (x.blob) {
-          const d = { id: nouvelId(), vehicule_id: vid, evenement_id: evt.id, categorie: evt.type === "controle_technique" ? "doc_technique" : "facture",
-            titre: `Facture — ${evt.titre}`, date: evt.date, nom_origine: x.nom, type_mime: x.blob.type || null, taille: x.blob.size };
+          const cat = { facture: "facture", controle_technique: "doc_technique", carte_grise: "carte_grise", assurance: "assurance" }[td] || "autre";
+          const d = { id: nouvelId(), vehicule_id: vid, evenement_id: evt ? evt.id : null, categorie: cat,
+            titre: evt ? `${TYPES_DOC[td]} — ${evt.titre}` : TYPES_DOC[td], date: evt ? evt.date : (x.champs.date || null),
+            nom_origine: x.nom, type_mime: x.blob.type || null, taille: x.blob.size };
           await ecrire("fichiers", { blob: x.blob }, d.id);
           await sauver("documents", d);
         }
-        if (evt.type === "controle_technique") {
-          const v = etat.vehicules.get(vid), prochain = new Date(jour(evt.date)); prochain.setFullYear(prochain.getFullYear() + (v.carte_grise_collection ? 5 : 2));
-          const p = `${prochain.getFullYear()}-${String(prochain.getMonth() + 1).padStart(2, "0")}-${String(prochain.getDate()).padStart(2, "0")}`;
+
+        // 4. Prochain contrôle technique : date lue sur le PV, sinon calculée (5 ans en collection, 2 ans sinon)
+        if (evt && evt.type === "controle_technique" && !maj.ct_prochain) {
+          const v = etat.vehicules.get(vid);
+          let p = x.champs.prochain_ct;
+          if (!p) { const d = new Date(jour(evt.date)); d.setFullYear(d.getFullYear() + (v.carte_grise_collection ? 5 : 2));
+            p = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
           if (!v.ct_prochain || v.ct_prochain < p) await sauver("vehicules", { ...v, ct_prochain: p });
         }
         await effacer("aimporter", x.id); await compterAValider(); ecranValider();
       };
       f.querySelector("[data-ignorer]").onclick = async () => {
-        if (!confirm("Ignorer cette facture ? Elle ne sera pas enregistrée.")) return;
+        if (!confirm("Ignorer ce document ? Il ne sera pas enregistré.")) return;
         await effacer("aimporter", f.dataset.id); await compterAValider(); ecranValider();
       };
     });

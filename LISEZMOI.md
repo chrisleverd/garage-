@@ -10,6 +10,15 @@ Une application pour l'historique de vos voitures anciennes, qui fonctionne
   fait dans l'iPhone, avec Texte en direct et Apple Intelligence sur l'appareil.
   L'appli remplit la date, le garage, le montant, le kilométrage et les pièces,
   et devine la voiture (immatriculation ou modèle). Vous validez.
+- **Reconnaissance des infos du véhicule** sur tous les documents : numéro de
+  châssis (VIN ou ancien numéro de série), numéro moteur, immatriculation,
+  marque, modèle, année, première mise en circulation, mention « collection »,
+  date du prochain CT, échéance d'assurance. Sur une **carte grise**, la voiture
+  se crée toute seule. Ailleurs, l'appli propose de compléter la fiche et
+  signale un numéro différent de celui enregistré.
+- **Fouille des Photos et des Fichiers** avec le raccourci « Chercher mes
+  documents ». L'appli liste les véhicules trouvés, **vous cochez les vôtres**,
+  et les documents des autres sont écartés. Les doublons sont ignorés.
 - Valider un **contrôle technique** recalcule tout seul la date du prochain
   (5 ans en carte grise collection, 2 ans sinon).
 - **Rappels** : les échéances sont envoyées dans l'app Rappels de l'iPhone avec
