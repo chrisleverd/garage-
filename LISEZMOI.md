@@ -3,7 +3,13 @@
 Une application pour l'historique de vos voitures anciennes, qui fonctionne
 **entièrement sur l'iPhone**, même sans réseau.
 
-## Nouveautés de cette version
+## Version 5 (06/12/2026)
+
+- Le **numéro de version** s'affiche en bas de l'accueil et dans Sauvegarde.
+- Quand une nouvelle version est publiée, un bandeau **« Nouvelle version de
+  Garage prête »** apparaît. Touchez **Installer**, c'est tout.
+
+## Nouveautés précédentes
 
 - **Import et lecture automatique des factures**, photos et PDF de mail, grâce
   au raccourci « Factures Garage » (voir `GUIDE-RACCOURCIS.md`). La lecture se
@@ -29,8 +35,10 @@ Une application pour l'historique de vos voitures anciennes, qui fonctionne
 
 1. Dans votre dépôt GitHub, touchez **Add file → Upload files**.
 2. Renvoyez tous les fichiers de ce zip, puis touchez **Commit changes**.
-3. Ouvrez l'appli Garage deux fois, à une minute d'intervalle : la nouvelle
-   version s'installe.
+3. Ouvrez l'appli Garage. Si un bandeau « Nouvelle version prête » apparaît,
+   touchez **Installer**. Vérifiez ensuite le numéro de version en bas de
+   l'accueil. Lors du passage de la version 2 à la 5, le bandeau n'existe pas
+   encore : fermez et rouvrez simplement l'appli une ou deux fois.
 
 Vos données ne bougent pas.
 

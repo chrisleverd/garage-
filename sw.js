@@ -1,6 +1,6 @@
 // Garde l'application en mémoire sur l'iPhone pour qu'elle s'ouvre sans réseau.
 // Les données, elles, sont dans IndexedDB (voir app.js) et ne transitent jamais par ici.
-const VERSION = "garage-iphone-4";
+const VERSION = "garage-iphone-5";
 const FICHIERS = ["./", "app.js", "manifest.json", "icone-180.png", "icone-512.png"];
 
 self.addEventListener("install", (e) => {

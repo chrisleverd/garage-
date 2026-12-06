@@ -5,6 +5,9 @@
 // synchronisation avec le PC pourra être rebranchée plus tard sans migration.
 "use strict";
 {
+  // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
+  const VERSION_APPLI = "5";
+  const DATE_VERSION = "06/12/2026";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -249,7 +252,8 @@
         || `<p class="vide">Aucune voiture pour l'instant. Ajoutez la première.</p>`}</div>
       <div class="actions"><a class="btn plein" href="#nouveau">+ Ajouter un véhicule</a>
       <a class="btn second plein" href="#sauvegarde">Sauvegarde et restauration</a></div>
-      <p class="meta">Vos données restent uniquement dans ce téléphone : l'appli n'a pas le droit d'envoyer quoi que ce soit sur Internet.</p>`;
+      <p class="meta">Vos données restent uniquement dans ce téléphone : l'appli n'a pas le droit d'envoyer quoi que ce soit sur Internet.</p>
+      <p class="meta version">Garage · version ${VERSION_APPLI} du ${DATE_VERSION}</p>`;
     $("#fRech").onsubmit = (e) => { e.preventDefault(); const q = $("#chercher").value.trim(); if (q) location.hash = "recherche/" + encodeURIComponent(q); };
   }
 
@@ -454,7 +458,8 @@
       la version la plus récente de chaque fiche est gardée.</p>
       <label class="btn second plein" style="position:relative">Choisir un fichier de sauvegarde
         <input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
-      <p id="msg" class="meta" aria-live="polite"></p>`;
+      <p id="msg" class="meta" aria-live="polite"></p>
+      <p class="meta version">Garage · version ${VERSION_APPLI} du ${DATE_VERSION}</p>`;
     $("#exp").onclick = (e) => exporter(e.currentTarget);
     $("#imp").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
@@ -1013,5 +1018,25 @@
   charger().then(() => { rendre(); afficherStatut(); })
     .catch((err) => { vue.innerHTML = `<p class="alerte urgent">Stockage indisponible sur ce téléphone : ${esc(err.message)}</p>`; });
 
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  // Mises à jour : quand une nouvelle version est publiée, un bandeau propose de l'installer
+  function bandeauMiseAJour() {
+    if ($("#maj")) return;
+    const b = document.createElement("div");
+    b.id = "maj"; b.className = "bandeau-maj";
+    const t = document.createElement("span"); t.textContent = "Nouvelle version de Garage prête.";
+    const bt = document.createElement("button"); bt.className = "btn"; bt.textContent = "Installer";
+    bt.onclick = () => location.reload();
+    b.append(t, bt);
+    document.body.prepend(b);
+  }
+  if ("serviceWorker" in navigator) {
+    const deja = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      reg.update().catch(() => {});
+      reg.addEventListener("updatefound", () => {
+        const w = reg.installing;
+        if (w) w.addEventListener("statechange", () => { if (w.state === "activated" && deja) bandeauMiseAJour(); });
+      });
+    }).catch(() => {});
+  }
 }
