@@ -1,6 +1,6 @@
 // Garde l'application en mémoire sur l'iPhone pour qu'elle s'ouvre sans réseau.
 // Les données, elles, sont dans IndexedDB (voir app.js) et ne transitent jamais par ici.
-const VERSION = "garage-iphone-15";
+const VERSION = "garage-iphone-16";
 const FICHIERS = ["./", "app.js", "manifest.json", "icone-180.png", "icone-512.png"];
 // Module de lecture du texte (Tesseract.js + français, pdf.js) : rangé à part, il n'est
 // retéléchargé que si le module lui-même change, pas à chaque version de l'appli.

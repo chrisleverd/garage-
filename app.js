@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "15";
-  const DATE_VERSION = "06/12/2026 (v15)";
+  const VERSION_APPLI = "16";
+  const DATE_VERSION = "06/12/2026 (v16)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -368,6 +368,17 @@
     for (const img of zone.querySelectorAll("img[data-doc]")) {
       const f = await lire("fichiers", img.dataset.doc);
       if (f && f.blob && f.blob.type.startsWith("image/")) { const u = URL.createObjectURL(f.blob); urlsImages.push(u); img.src = u; }
+      else if (f && f.blob && !f.blob.type.startsWith("image/")) {
+        // PDF : on dessine ses pages (toutes dans les annexes du dossier, la première ailleurs)
+        const annexe = img.closest(".annexe");
+        try {
+          const urls = await pagesPDF(f.blob, annexe ? 20 : 1, annexe ? 1400 : 400);
+          if (!urls.length) throw new Error("vide");
+          urlsImages.push(...urls); img.src = urls[0];
+          let avant = img;
+          for (const u of urls.slice(1)) { const n = Object.assign(document.createElement("img"), { src: u, alt: img.alt }); n.style.marginTop = "8px"; avant.after(n); avant = n; }
+        } catch { img.replaceWith(Object.assign(document.createElement("div"), { className: "vignette-vide", textContent: "PDF" })); }
+      }
       else img.replaceWith(Object.assign(document.createElement("div"), { className: "vignette-vide", textContent: f ? "PDF" : "—" }));
     }
   }
@@ -879,11 +890,17 @@
     }; }, 0);
     vue.innerHTML = `<p class="meta">${esc(CATS[d.categorie] || "")} ${fr(d.date)} ${d.taille ? "· " + Math.ceil(d.taille / 1024) + " Ko" : ""}</p>
       <div class="apercu">${!f ? `<p class="vide">Fichier absent de ce téléphone (restaurez une sauvegarde qui le contient).</p>`
-        : image ? `<img src="${urlApercu}" alt="${esc(d.titre)}">` : `<iframe src="${urlApercu}" title="${esc(d.titre)}"></iframe>`}</div>
+        : image ? `<img src="${urlApercu}" alt="${esc(d.titre)}">` : `<div id="pagesPdf"><p class="meta">Affichage du PDF…</p></div>`}</div>
       <div class="actions">${f ? `<a class="btn second" href="${urlApercu}" target="_blank" rel="noopener">Ouvrir en plein écran</a>
         <button class="btn" id="relire">Relire ce document</button>` : ""}
       <button class="btn danger" id="sup">Supprimer</button></div>
       ${d.texte ? `<details><summary class="meta">Texte lu sur le document</summary><pre class="texte-lu" style="max-height:none">${esc(d.texte)}</pre></details>` : ""}`;
+    if (f && !image) pagesPDF(f.blob, 30, 1400).then((urls) => {
+      const z = $("#pagesPdf"); if (!z) { urls.forEach((u) => URL.revokeObjectURL(u)); return; }
+      urlsImages.push(...urls);
+      z.innerHTML = urls.map((u, i) => `<img src="${u}" alt="Page ${i + 1}" style="margin-bottom:8px">`).join("")
+        + (urls.total > urls.length ? `<p class="meta">${urls.total - urls.length} pages de plus : touchez « Ouvrir en plein écran ».</p>` : "");
+    }).catch(() => { const z = $("#pagesPdf"); if (z) z.innerHTML = `<iframe src="${urlApercu}" title="${esc(d.titre)}"></iframe>`; });
     $("#sup").onclick = async () => {
       await supprimerAvecAnnulation("documents", [did], "Document supprimé"); location.hash = "v/" + d.vehicule_id;
     };
@@ -1333,6 +1350,29 @@
       return t.trim();
     }).join("\n");
   }
+  async function ouvrirPDF(blob) {
+    if (!pdfjs) { pdfjs = await import(OCR + "pdf.min.js"); pdfjs.GlobalWorkerOptions.workerSrc = OCR + "pdf.worker.min.js"; }
+    return pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false, useSystemFonts: true, wasmUrl: OCR });
+  }
+  // Pages d'un PDF dessinées en images (l'iPhone n'affiche pas les PDF dans l'appli) : liste d'adresses blob:
+  async function pagesPDF(blob, max = 1, largeur = 1400) {
+    const tache = await ouvrirPDF(blob), urls = [];
+    try {
+      const doc = await tache.promise;
+      for (let p = 1; p <= Math.min(doc.numPages, max); p++) {
+        const page = await doc.getPage(p), v1 = page.getViewport({ scale: 1 });
+        const vp = page.getViewport({ scale: largeur / v1.width });
+        const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvas: c, canvasContext: g, viewport: vp }).promise;
+        const b = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
+        if (b) urls.push(URL.createObjectURL(b));
+        c.width = c.height = 0;
+      }
+      urls.total = doc.numPages;
+    } finally { await tache.destroy(); }
+    return urls;
+  }
   async function lirePDF(blob, suivi) {
     if (!pdfjs) { pdfjs = await import(OCR + "pdf.min.js"); pdfjs.GlobalWorkerOptions.workerSrc = OCR + "pdf.worker.min.js"; }
     const tache = pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false,
@@ -1590,7 +1630,7 @@
         const image = x.blob && x.blob.type.startsWith("image/");
         const avecEvt = !["carte_grise", "assurance", "autre"].includes(c.type_document);
         return `<form class="carte facture" data-id="${x.id}">
-          <div class="apercu-facture">${image ? `<img src="${url}" alt="Document ${esc(x.nom)}">` : `<div class="pdf">${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
+          <div class="apercu-facture">${image ? `<img src="${url}" alt="Document ${esc(x.nom)}">` : `<div class="pdf" ${x.blob ? `data-pdf="${x.id}"` : ""}>${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
           <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : c.lu_ocr ? "Lu par l'appli (à vérifier)" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}${(x.pages || []).length ? ` · ${x.pages.length + 1} pages` : ""}</p>
           ${dbl ? `<div class="avert">Déjà enregistrée ? Une intervention du ${fr(dbl.date)} à ${euros(dbl.cout)} existe déjà (${esc(etat.vehicules.get(dbl.vehicule_id)?.nom || "")} : ${esc(dbl.titre)}).</div>` : ""}
           ${i > 0 ? `<button type="button" class="btn second petit" data-page>C'est une page de la facture précédente</button>` : ""}
@@ -1634,6 +1674,10 @@
       for (const x of liste) await effacer("aimporter", x.id);
       await compterAValider(); ecranValider();
     };
+    (async () => { for (const z of vue.querySelectorAll("[data-pdf]")) {
+      const x = liste.find((y) => y.id === z.dataset.pdf);
+      try { const [u] = await pagesPDF(x.blob, 1, 700); if (u) { urlsValider.push(u); z.replaceWith(Object.assign(document.createElement("img"), { src: u, alt: "Document " + x.nom })); } } catch { /* reste « PDF » */ }
+    } })();
     vue.querySelectorAll("form.facture").forEach((f) => {
       const x = liste.find((y) => y.id === f.dataset.id);
       f.querySelector("[name=vehicule_id]").onchange = (e) => { f.querySelector(".zone-fiche").innerHTML = lignesFiche(x.champs, e.target.value); };

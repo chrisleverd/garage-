@@ -169,3 +169,7 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 - Le module de lecture (environ 14 Mo) est gardé dans l'iPhone dès la première ouverture avec réseau, puis il marche en mode avion.
   Il n'est pas retéléchargé aux prochaines mises à jour de l'appli.
 - Logiciels libres inclus : Tesseract.js 7 et pdf.js 5 (licence Apache 2.0, voir les fichiers LICENCE).
+
+## Version 16
+- Les **PDF s'affichent** dans l'appli : dans le dossier de vente (toutes les pages, à l'écran et à l'impression),
+  dans l'aperçu d'un document et dans les documents à valider. Avant, l'iPhone ne montrait qu'une case « PDF ».
