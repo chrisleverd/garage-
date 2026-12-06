@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "5";
-  const DATE_VERSION = "06/12/2026";
+  const VERSION_APPLI = "7";
+  const DATE_VERSION = "06/12/2026 (v7)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -15,14 +15,14 @@
     sortie: "Sortie / rallye", releve_km: "Relevé kilométrique", autre: "Autre",
   };
   const CATS = {
-    facture: "Facture", carte_grise: "Carte grise", ffve: "Attestation FFVE", expertise: "Expertise",
+    facture: "Facture", ct: "PV de contrôle technique", carte_grise: "Carte grise", ffve: "Attestation FFVE", expertise: "Expertise",
     assurance: "Assurance", doc_technique: "Doc technique", photo: "Photo",
     historique: "Historique / ancien propriétaire", autre: "Autre",
   };
   const etat = { vehicules: new Map(), evenements: new Map(), documents: new Map() };
   let db = null, derniereSauvegarde = 0;
   const $ = (s) => document.querySelector(s);
-  const vue = $("#vue");
+  let vue = $("#vue");
 
   // ---------- Outils ----------
   const esc = (v) => v == null ? "" : String(v).replace(/[&<>"']/g, (c) =>
@@ -70,6 +70,8 @@
     db = await ouvrirBase();
     for (const t of TABLES) for (const o of await req(magasin(t).getAll())) etat[t].set(o.id, o);
     derniereSauvegarde = (await lire("meta", "derniereSauvegarde")) || 0;
+    contacts = (await lire("meta", "contacts")) || [];
+    garagesConnus = (await lire("meta", "garagesConnus")) || {};
     await compterAValider();
     try { await navigator.storage?.persist?.(); } catch { /* facultatif */ }
   }
@@ -129,6 +131,7 @@
     try {
       const donnees = { format: "garage-sauvegarde", version: 1, date: Date.now(), tables: {}, fichiers: {} };
       for (const t of TABLES) donnees.tables[t] = [...etat[t].values()].map(({ _sale, ...r }) => r);
+      donnees.contacts = contacts; donnees.garagesConnus = garagesConnus;
       for (const d of actifs("documents")) {
         const f = await lire("fichiers", d.id);
         if (f) donnees.fichiers[d.id] = { type: f.blob.type, data: await enBase64(f.blob) };
@@ -163,20 +166,17 @@
       etat[t].set(o.id, o); await ecrire(t, o); n++;
       if (t === "documents" && o.supprime) await effacer("fichiers", o.id);
     }
+    if (Array.isArray(donnees.contacts)) {
+      const ids = new Set(contacts.map((c) => c.id));
+      contacts = [...contacts, ...donnees.contacts.filter((c) => !ids.has(c.id))]; await enregistrerContacts();
+    }
+    if (donnees.garagesConnus) { garagesConnus = { ...donnees.garagesConnus, ...garagesConnus }; await ecrire("meta", garagesConnus, "garagesConnus"); }
     for (const [id, f] of Object.entries(donnees.fichiers || {})) {
       if (!(await lire("fichiers", id)) && etat.documents.get(id) && !etat.documents.get(id).supprime)
         await ecrire("fichiers", { blob: deBase64(f.data, f.type) }, id);
     }
     return n;
   }
-
-  // Règles d'entretien : au temps ET au kilométrage (les anciennes roulent peu)
-  const REGLES = [
-    { nom: "Vidange moteur", mot: "vidange", mois: 12, km: 5000 },
-    { nom: "Liquide de frein", mot: "liquide de frein", mois: 24 },
-    { nom: "Pneus (âge)", mot: "pneu", mois: 72 },
-    { nom: "Liquide de refroidissement", mot: "refroidissement", mois: 36 },
-  ];
 
   // ---------- Calculs ----------
   function evenementsDe(vid) {
@@ -205,20 +205,19 @@
         if (j < 0) sortie.push({ v, n: "urgent", t: "Échéance d'assurance dépassée" });
         else if (j <= 30) sortie.push({ v, n: "bientot", t: `Échéance d'assurance dans ${j} jours` });
       }
-      const ev = evenementsDe(v.id), kmActuel = chiffres(v).km;
-      for (const r of REGLES) {
-        const d = ev.find((e) => [e.titre, e.description].some((x) => x && x.toLocaleLowerCase("fr").includes(r.mot)));
-        if (!d || !d.date) continue;
-        const a = jour(d.date), auj = jour(aujourdhui());
-        const mois = (auj.getFullYear() - a.getFullYear()) * 12 + auj.getMonth() - a.getMonth();
-        const raisons = [];
-        if (r.mois && mois >= r.mois) raisons.push(`il y a ${mois} mois`);
-        if (r.km && d.km != null && kmActuel != null && kmActuel - d.km >= r.km) raisons.push(`${nb(kmActuel - d.km)} km parcourus depuis`);
-        if (raisons.length) sortie.push({ v, n: "bientot", t: `${r.nom} à prévoir (dernière : ${raisons.join(", ")})` });
+      for (const op of suiviEntretien(v)) {
+        if (op.etat === "a_faire") sortie.push({ v, n: "bientot", t: `${op.nom} à faire${op.prochaineDate ? ` (prévue le ${fr(op.prochaineDate)})` : ""}` });
       }
+      if (v.km_max_annuel) {
+        const fait = kmCetteAnnee(v), lim = Number(v.km_max_annuel);
+        if (fait >= lim) sortie.push({ v, n: "urgent", t: `Assurance : ${nb(fait)} km cette année, plafond de ${nb(lim)} km dépassé` });
+        else if (fait >= lim * 0.8) sortie.push({ v, n: "bientot", t: `Assurance : ${nb(fait)} km cette année sur ${nb(lim)} autorisés` });
+      }
+      const h = etatHivernage(v);
+      if (h && aujourdhui().slice(5) >= "03-15" && aujourdhui().slice(5) <= "06-30") sortie.push({ v, n: "bientot", t: "En hivernage : c'est la saison de la remise en route" });
     }
     const jours = derniereSauvegarde ? Math.floor((Date.now() - derniereSauvegarde) / 86400000) : null;
-    if (actifs("vehicules").length && (jours === null || jours > 30))
+    if (actifs("vehicules").length && (jours === null || jours > 14))
       sortie.unshift({ v: { nom: "Sauvegarde" }, n: "urgent", t: jours === null ? "Aucune sauvegarde n'a encore été faite" : `Dernière sauvegarde il y a ${jours} jours` });
     return sortie.sort((a, b) => (a.n === "urgent" ? 0 : 1) - (b.n === "urgent" ? 0 : 1));
   }
@@ -231,6 +230,333 @@
     b.onclick = () => { location.hash = retour || ""; };
   }
 
+  // =====================================================================
+  //  Version 7 : entretien par modèle, hivernage, contrôle routier, galerie,
+  //  pièces, carnet d'adresses, dépenses, calendrier, annuler, tablette…
+  // =====================================================================
+
+  // ---------- Carnets d'entretien par modèle (intervalles indicatifs, à ajuster) ----------
+  const PLANS = {
+    citroen_a: { nom: "Citroën 2CV / Méhari", ops: [
+      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Graissage du train avant", mots: "graissage|graisser|rotule", mois: 6, km: 1500 },
+      { nom: "Allumage (vis platinées, bougies)", mots: "allumage|platin|rupteur|bougie", mois: 24, km: 10000 },
+      { nom: "Liquide de frein (LHM)", mots: "liquide de frein|lhm", mois: 24 },
+      { nom: "Courroie", mots: "courroie", mois: 36 },
+      { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
+    porsche_air: { nom: "Porsche 911 à refroidissement par air", ops: [
+      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Réglage des soupapes", mots: "soupape|culbuteur|jeu aux", mois: 24, km: 10000 },
+      { nom: "Bougies et allumage", mots: "bougie|allumage", mois: 24, km: 10000 },
+      { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
+      { nom: "Courroie de ventilateur", mots: "courroie", mois: 36 },
+      { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
+    vw_air: { nom: "Volkswagen Combi à refroidissement par air", ops: [
+      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Réglage des culbuteurs", mots: "culbuteur|soupape|jeu aux", mois: 12, km: 5000 },
+      { nom: "Allumage (vis platinées, bougies)", mots: "allumage|platin|rupteur|bougie", mois: 24, km: 10000 },
+      { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
+      { nom: "Courroie", mots: "courroie", mois: 36 },
+      { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
+    standard: { nom: "Voiture ancienne (général)", ops: [
+      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
+      { nom: "Liquide de refroidissement", mots: "refroidissement|antigel", mois: 36 },
+      { nom: "Courroie de distribution", mots: "distribution", mois: 60 },
+      { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
+  };
+  function profilAuto(v) {
+    const t = [v.marque, v.modele, v.nom].join(" ").toLocaleLowerCase("fr");
+    if (/2 ?cv|m[ée]hari|dyane|\bami\b|deux chevaux/.test(t)) return "citroen_a";
+    if (/porsche|\b91[12]\b/.test(t)) return "porsche_air";
+    if (/combi|kombi|transporter|volkswagen|\bvw\b|coccinelle|\bcox\b/.test(t)) return "vw_air";
+    return "standard";
+  }
+  const planDe = (v) => (Array.isArray(v.plan) && v.plan.length ? v.plan : PLANS[profilAuto(v)].ops);
+  const isoDe = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  function suiviEntretien(v) {
+    const ev = evenementsDe(v.id), kmAct = chiffres(v).km, auj = aujourdhui();
+    return planDe(v).map((op) => {
+      let re; try { re = new RegExp(op.mots, "i"); } catch { re = /$^/; }
+      const d = ev.find((e) => re.test(`${e.titre || ""} ${e.description || ""}`));
+      const r = { ...op, derniere: d || null, etat: "inconnu", prochaineDate: null, prochainKm: null };
+      if (!d) return r;
+      if (op.mois && d.date) { const x = jour(d.date); x.setMonth(x.getMonth() + Number(op.mois)); r.prochaineDate = isoDe(x); }
+      if (op.km && d.km != null) r.prochainKm = Number(d.km) + Number(op.km);
+      const retardDate = r.prochaineDate && r.prochaineDate <= auj;
+      const retardKm = r.prochainKm && kmAct != null && kmAct >= r.prochainKm;
+      const bientotDate = r.prochaineDate && joursAvant(r.prochaineDate) <= 45;
+      const bientotKm = r.prochainKm && kmAct != null && r.prochainKm - kmAct <= 500;
+      r.etat = retardDate || retardKm ? "a_faire" : bientotDate || bientotKm ? "bientot" : "ok";
+      return r;
+    });
+  }
+
+  // ---------- Hivernage ----------
+  const HIVER = ["Plein d'essence fait (limite la condensation)", "Vidange faite avant l'hiver", "Batterie débranchée ou sur mainteneur de charge",
+    "Pneus regonflés (+0,5 bar) ou voiture sur chandelles", "Frein à main desserré, vitesse engagée", "Intérieur nettoyé et sec, déshumidificateur",
+    "Housse respirante", "Protection contre les rongeurs"];
+  const PRINTEMPS = ["Batterie rebranchée et chargée", "Pression des pneus remise", "Niveaux vérifiés (huile, frein, refroidissement)",
+    "Courroie et durites contrôlées", "Freins essayés à basse vitesse", "Éclairage et clignotants", "Court essai sur route"];
+  function etatHivernage(v) {
+    const ev = evenementsDe(v.id);
+    const h = ev.find((e) => /hivernage/i.test(e.titre || "")), r = ev.find((e) => /remise en route/i.test(e.titre || ""));
+    return h && (!r || (r.date || "") < (h.date || "")) ? h : null;
+  }
+  function ecranHivernage(vid) {
+    const v = etat.vehicules.get(vid);
+    if (!v || v.supprime) { location.hash = ""; return; }
+    const enHiver = etatHivernage(v), liste = enHiver ? PRINTEMPS : HIVER;
+    entete(enHiver ? "Remise en route" : "Mise en hivernage", `#v/${vid}`);
+    vue.innerHTML = `<div class="bandeau">${enHiver ? `${esc(v.nom)} est en hivernage depuis le ${fr(enHiver.date)}. Voici la checklist de remise en route.` :
+      `Checklist pour mettre ${esc(v.nom)} à l'abri pour l'hiver. Au printemps, l'appli vous proposera la remise en route.`}</div>
+      <form id="f">${liste.map((x, i) => `<label class="case"><input type="checkbox" name="c${i}"> ${esc(x)}</label>`).join("")}
+      <label>Remarques<textarea name="notes"></textarea></label>
+      <label>Kilométrage<input name="km" type="number" inputmode="numeric"></label>
+      <button class="btn plein">${enHiver ? "Enregistrer la remise en route" : "Enregistrer la mise en hivernage"}</button></form>`;
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target), faits = liste.filter((x, i) => fd.get("c" + i));
+      await sauver("evenements", { id: nouvelId(), vehicule_id: vid, date: aujourdhui(), type: "entretien",
+        titre: enHiver ? "Remise en route" : "Mise en hivernage", km: nombre(fd.get("km")), garage: "Moi-même", cout: null,
+        description: [faits.length ? "Fait : " + faits.join(", ") : "", fd.get("notes").trim()].filter(Boolean).join(". ") || null });
+      location.hash = "v/" + vid;
+    };
+  }
+
+  // ---------- Kilométrage annuel autorisé par l'assurance ----------
+  function kmCetteAnnee(v) {
+    const an = aujourdhui().slice(0, 4), ev = evenementsDe(v.id).filter((e) => e.km != null && e.date);
+    const dans = ev.filter((e) => e.date.startsWith(an)).map((e) => Number(e.km));
+    if (!dans.length) return 0;
+    const avant = ev.filter((e) => e.date < an).map((e) => Number(e.km));
+    const depart = avant.length ? Math.max(...avant) : Math.min(...dans);
+    return Math.max(0, Math.max(...dans) - depart);
+  }
+
+  // ---------- Écran Carnet d'entretien (personnalisable) ----------
+  function ecranPlan(vid) {
+    const v = etat.vehicules.get(vid);
+    if (!v || v.supprime) { location.hash = ""; return; }
+    entete("Carnet d'entretien", `#v/${vid}`);
+    const ops = planDe(v).map((o) => ({ ...o })), profil = PLANS[profilAuto(v)];
+    const rendu = () => {
+      vue.innerHTML = `<p class="meta">Modèle reconnu : <b>${esc(profil.nom)}</b>. Intervalles indicatifs : ajustez-les selon votre garagiste ou la revue technique.
+        Une opération est considérée comme faite quand une intervention contient l'un des mots-clés (séparés par |).</p>
+        <form id="f">${ops.map((o, i) => `<div class="carte op"><div class="deux"><label>Opération<input name="nom${i}" value="${esc(o.nom)}"></label>
+          <label>Mots-clés<input name="mots${i}" value="${esc(o.mots)}"></label></div>
+          <div class="deux"><label>Tous les … mois<input name="mois${i}" type="number" inputmode="numeric" value="${o.mois ?? ""}"></label>
+          <label>ou tous les … km<input name="km${i}" type="number" inputmode="numeric" value="${o.km ?? ""}"></label></div>
+          <button type="button" class="btn danger petit" data-retirer="${i}">Retirer</button></div>`).join("")}
+        <button type="button" class="btn second plein" id="ajout">+ Ajouter une opération</button>
+        <button class="btn plein">Enregistrer le carnet</button>
+        <button type="button" class="btn second plein" id="defaut">Revenir au carnet type ${esc(profil.nom)}</button></form>`;
+      const lire = () => { const fd = new FormData($("#f")); ops.forEach((o, i) => { o.nom = fd.get("nom" + i).trim(); o.mots = fd.get("mots" + i).trim();
+        o.mois = nombre(fd.get("mois" + i)); o.km = nombre(fd.get("km" + i)); }); };
+      vue.querySelectorAll("[data-retirer]").forEach((b) => b.onclick = () => { lire(); ops.splice(Number(b.dataset.retirer), 1); rendu(); });
+      $("#ajout").onclick = () => { lire(); ops.push({ nom: "", mots: "", mois: 12, km: null }); rendu(); };
+      $("#defaut").onclick = async () => { if (!confirm("Remplacer par le carnet type ?")) return; await sauver("vehicules", { ...etat.vehicules.get(vid), plan: null }); location.hash = "v/" + vid; };
+      $("#f").onsubmit = async (e) => { e.preventDefault(); lire();
+        await sauver("vehicules", { ...etat.vehicules.get(vid), plan: ops.filter((o) => o.nom && o.mots) }); location.hash = "v/" + vid; };
+    };
+    rendu();
+  }
+
+  // ---------- Images de documents (chargées après l'affichage) ----------
+  const urlsImages = [];
+  async function chargerImages(zone) {
+    for (const img of zone.querySelectorAll("img[data-doc]")) {
+      const f = await lire("fichiers", img.dataset.doc);
+      if (f && f.blob && f.blob.type.startsWith("image/")) { const u = URL.createObjectURL(f.blob); urlsImages.push(u); img.src = u; }
+      else img.replaceWith(Object.assign(document.createElement("div"), { className: "vignette-vide", textContent: f ? "PDF" : "—" }));
+    }
+  }
+  const libererImages = () => { urlsImages.splice(0).forEach((u) => URL.revokeObjectURL(u)); };
+
+  // ---------- Mode contrôle routier ----------
+  const dernierDoc = (vid, cats) => documentsDe(vid).find((d) => cats.includes(d.categorie));
+  function ecranControle(vid) {
+    const vs = actifs("vehicules");
+    if (!vid && vs.length === 1) vid = vs[0].id;
+    if (!vid) {
+      entete("Contrôle routier", "#");
+      vue.innerHTML = `<p class="meta">Quelle voiture conduisez-vous ?</p>${vs.map((v) => `<a class="carte" href="#controle/${v.id}"><h3>${esc(v.nom)}</h3>
+        <div class="meta">${esc([v.marque, v.modele, v.immatriculation].filter(Boolean).join(" · "))}</div></a>`).join("") || `<p class="vide">Aucune voiture.</p>`}`;
+      return;
+    }
+    const v = etat.vehicules.get(vid);
+    if (!v) { location.hash = "controle"; return; }
+    entete("Contrôle routier", vs.length > 1 ? "#controle" : "#");
+    const ct = dernierDoc(vid, ["ct"]) || documentsDe(vid).find((d) => d.categorie === "doc_technique" && d.evenement_id && etat.evenements.get(d.evenement_id)?.type === "controle_technique");
+    const blocs = [["Carte grise", dernierDoc(vid, ["carte_grise"])], ["Attestation d'assurance", dernierDoc(vid, ["assurance"])], ["Contrôle technique", ct]];
+    vue.innerHTML = `<div class="controle-tete"><div class="immat">${esc(v.immatriculation || "Immatriculation ?")}</div>
+      <div><b>${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" ") || v.nom)}</b>
+      <div class="meta">${v.assurance_echeance ? `Assurance jusqu'au ${fr(v.assurance_echeance)}` : ""}${v.ct_prochain ? ` · CT valable jusqu'au ${fr(v.ct_prochain)}` : ""}</div></div></div>
+      ${blocs.map(([t, d]) => `<h2>${t}</h2>${d ? `<a href="#doc/${d.id}"><img class="grand-doc" data-doc="${d.id}" alt="${t}"></a>`
+        : `<p class="vide">Pas encore de document. <a href="#v/${vid}/document">Ajouter</a></p>`}`).join("")}`;
+    libererImages(); chargerImages(vue);
+  }
+
+  // ---------- Pièces et références ----------
+  function ecranPieces(vid) {
+    const v = etat.vehicules.get(vid);
+    if (!v || v.supprime) { location.hash = ""; return; }
+    entete("Pièces · " + v.nom, `#v/${vid}`);
+    const pieces = (v.pieces || []).slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    vue.innerHTML = `${pieces.map((p) => `<div class="carte"><div class="titre-garage"><b>${esc(p.nom)}</b>
+      <button type="button" class="btn danger petit" data-sup="${p.id}">Supprimer</button></div>
+      <div class="meta">${esc([p.reference ? "Réf. " + p.reference : "", p.fournisseur, euros(p.prix), fr(p.date)].filter(Boolean).join(" · "))}</div>
+      ${p.notes ? `<div>${esc(p.notes)}</div>` : ""}</div>`).join("") || `<p class="vide">Aucune pièce enregistrée.</p>`}
+      <h2>Ajouter une pièce</h2>
+      <form id="f"><label>Pièce *<input name="nom" required placeholder="Pompe à eau"></label>
+      <div class="deux"><label>Référence<input name="reference"></label><label>Fournisseur<input name="fournisseur"></label></div>
+      <div class="deux"><label>Prix (€)<input name="prix" type="number" step="0.01" inputmode="decimal"></label><label>Date<input name="date" type="date" value="${aujourdhui()}"></label></div>
+      <label>Notes (origine, refabrication, adaptation…)<textarea name="notes"></textarea></label>
+      <button class="btn plein">Ajouter</button></form>`;
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const p = { id: nouvelId(), nom: fd.get("nom").trim(), reference: fd.get("reference").trim(), fournisseur: fd.get("fournisseur").trim(),
+        prix: nombre(fd.get("prix")), date: fd.get("date"), notes: fd.get("notes").trim() };
+      const vv = etat.vehicules.get(vid); await sauver("vehicules", { ...vv, pieces: [...(vv.pieces || []), p] }); ecranPieces(vid);
+    };
+    vue.querySelectorAll("[data-sup]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Supprimer cette pièce ?")) return;
+      const vv = etat.vehicules.get(vid); await sauver("vehicules", { ...vv, pieces: (vv.pieces || []).filter((p) => p.id !== b.dataset.sup) }); ecranPieces(vid);
+    });
+  }
+
+  // ---------- Carnet d'adresses ----------
+  let contacts = [];
+  const TYPES_CONTACT = { garage: "Garage", fournisseur: "Fournisseur de pièces", club: "Club", expert: "Expert / assureur", autre: "Autre" };
+  async function enregistrerContacts() { await ecrire("meta", contacts, "contacts"); await ecrire("meta", Date.now(), "contactsMaj"); }
+  function ecranContacts(editId) {
+    entete("Carnet d'adresses", "#");
+    const c = editId ? contacts.find((x) => x.id === editId) || {} : {};
+    const tri = contacts.slice().sort((a, b) => (a.type || "").localeCompare(b.type || "") || (a.nom || "").localeCompare(b.nom || ""));
+    vue.innerHTML = `${tri.map((x) => `<div class="carte"><div class="titre-garage"><b>${esc(x.nom)}</b><span class="tag">${esc(TYPES_CONTACT[x.type] || "")}</span></div>
+      ${x.tel ? `<div><a href="tel:${esc(x.tel.replace(/\s/g, ""))}">${esc(x.tel)}</a></div>` : ""}
+      ${x.email ? `<div><a href="mailto:${esc(x.email)}">${esc(x.email)}</a></div>` : ""}
+      ${x.adresse ? `<div class="meta">${esc(x.adresse)}</div>` : ""}${x.notes ? `<div class="meta">${esc(x.notes)}</div>` : ""}
+      <div class="actions"><button type="button" class="btn second petit" data-mod="${x.id}">Modifier</button>
+      <button type="button" class="btn danger petit" data-sup="${x.id}">Supprimer</button></div></div>`).join("") || `<p class="vide">Aucun contact pour l'instant.</p>`}
+      <h2>${editId ? "Modifier le contact" : "Ajouter un contact"}</h2>
+      <form id="f"><label>Nom *<input name="nom" required value="${esc(c.nom)}"></label>
+      <label>Type<select name="type">${Object.entries(TYPES_CONTACT).map(([k, l]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="deux"><label>Téléphone<input name="tel" type="tel" value="${esc(c.tel)}"></label><label>E-mail<input name="email" type="email" value="${esc(c.email)}"></label></div>
+      <label>Adresse<input name="adresse" value="${esc(c.adresse)}"></label>
+      <label>Notes (spécialité, voitures concernées…)<textarea name="notes">${esc(c.notes)}</textarea></label>
+      <button class="btn plein">${editId ? "Enregistrer" : "Ajouter"}</button></form>`;
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const n = { id: editId || nouvelId(), nom: fd.get("nom").trim(), type: fd.get("type"), tel: fd.get("tel").trim(), email: fd.get("email").trim(),
+        adresse: fd.get("adresse").trim(), notes: fd.get("notes").trim() };
+      contacts = editId ? contacts.map((x) => (x.id === editId ? n : x)) : [...contacts, n];
+      await enregistrerContacts(); ecranContacts();
+    };
+    vue.querySelectorAll("[data-mod]").forEach((b) => b.onclick = () => { ecranContacts(b.dataset.mod); scrollTo(0, document.body.scrollHeight); });
+    vue.querySelectorAll("[data-sup]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Supprimer ce contact ?")) return; contacts = contacts.filter((x) => x.id !== b.dataset.sup); await enregistrerContacts(); ecranContacts();
+    });
+  }
+
+  // ---------- Dépenses et valeur ----------
+  function ecranDepenses() {
+    entete("Dépenses", "#");
+    const vs = actifs("vehicules"), parAn = {};
+    for (const e of actifs("evenements")) if (e.cout && e.date && etat.vehicules.get(e.vehicule_id) && !etat.vehicules.get(e.vehicule_id).supprime) {
+      const an = e.date.slice(0, 4); parAn[an] = parAn[an] || {}; parAn[an][e.vehicule_id] = (parAn[an][e.vehicule_id] || 0) + Number(e.cout);
+    }
+    const ans = Object.keys(parAn).sort().reverse(), totalAn = (an) => Object.values(parAn[an]).reduce((s, x) => s + x, 0);
+    const max = Math.max(1, ...ans.map(totalAn));
+    const lignesVoiture = vs.map((v) => {
+      const c = chiffres(v), ev = evenementsDe(v.id).filter((e) => e.km != null).map((e) => Number(e.km));
+      const kmDepart = v.km_achat != null ? Number(v.km_achat) : ev.length ? Math.min(...ev) : null;
+      const parcourus = c.km != null && kmDepart != null ? c.km - kmDepart : null;
+      const parKm = parcourus > 0 ? c.depenses / parcourus : null;
+      return `<div class="carte"><h3>${esc(v.nom)}</h3><div class="chiffres">
+        <div><b>${euros(c.depenses) || "0 €"}</b><span>travaux</span></div>
+        <div><b>${euros(v.prix_achat) || "—"}</b><span>achat</span></div>
+        <div><b>${euros(c.total) || "0 €"}</b><span>investi au total</span></div>
+        <div><b>${euros(v.valeur_agreee) || "—"}</b><span>valeur agréée</span></div>
+        <div><b>${parKm != null ? parKm.toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " €" : "—"}</b><span>de travaux par km</span></div></div>
+        ${v.valeur_agreee && c.total ? `<p class="meta">${c.total > v.valeur_agreee ? "Vous avez investi plus que la valeur agréée : pensez à la faire réévaluer par votre assureur." : "La valeur agréée couvre ce que vous avez investi."}</p>` : ""}</div>`;
+    }).join("");
+    vue.innerHTML = `<h2>Par année</h2>${ans.map((an) => `<div class="barre-ligne"><span class="date">${an}</span>
+      <div class="barre"><div style="width:${Math.round(totalAn(an) / max * 100)}%"></div></div><b>${euros(totalAn(an))}</b></div>
+      <div class="meta detail-an">${Object.entries(parAn[an]).map(([vid, x]) => `${esc(etat.vehicules.get(vid)?.nom || "?")} : ${euros(x)}`).join(" · ")}</div>`).join("")
+      || `<p class="vide">Aucune dépense enregistrée.</p>`}
+      <h2>Par voiture</h2>${lignesVoiture || `<p class="vide">Aucune voiture.</p>`}`;
+  }
+
+  // ---------- Calendrier (.ics) ----------
+  function fichierCalendrier(liste) {
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Garage//FR", "CALSCALE:GREGORIAN"];
+    const echap = (s) => String(s).replace(/[\\,;]/g, (c) => "\\" + c).replace(/\n/g, "\\n");
+    for (const e of liste) {
+      const d = e.date.replace(/-/g, ""), f = new Date(jour(e.date)); f.setDate(f.getDate() + 1);
+      ics.push("BEGIN:VEVENT", `UID:${e.cle}@garage`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+        `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${isoDe(f).replace(/-/g, "")}`, `SUMMARY:${echap(e.titre)}`,
+        "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${echap(e.titre)}`, "TRIGGER:PT9H", "END:VALARM", "END:VEVENT");
+    }
+    ics.push("END:VCALENDAR");
+    return new File([ics.join("\r\n")], "echeances-garage.ics", { type: "text/calendar" });
+  }
+
+  // ---------- Annuler une suppression ----------
+  let annulable = null, minuterieAnnuler = null;
+  async function supprimerAvecAnnulation(table, ids, libelle) {
+    const lot = [];
+    for (const id of ids) {
+      const o = etat[table].get(id); if (!o) continue;
+      lot.push([table, { ...o }]);
+      if (table === "vehicules") {
+        for (const e of actifs("evenements").filter((e) => e.vehicule_id === id)) lot.push(["evenements", { ...e }]);
+        for (const d of actifs("documents").filter((d) => d.vehicule_id === id)) lot.push(["documents", { ...d }]);
+      }
+    }
+    const fichiers = {};
+    for (const [t, o] of lot) if (t === "documents") { const f = await lire("fichiers", o.id); if (f) fichiers[o.id] = f; }
+    for (const id of ids) await supprimer(table, id);
+    annulable = { lot, fichiers };
+    montrerAnnuler(libelle);
+  }
+  function montrerAnnuler(libelle) {
+    $("#toast")?.remove(); clearTimeout(minuterieAnnuler);
+    const t = document.createElement("div"); t.id = "toast"; t.className = "toast";
+    const s = document.createElement("span"); s.textContent = libelle;
+    const b = document.createElement("button"); b.className = "btn"; b.textContent = "Annuler";
+    b.onclick = async () => {
+      if (!annulable) return; const { lot, fichiers } = annulable; annulable = null; t.remove();
+      for (const [tb, o] of lot) await sauver(tb, { ...o, supprime: 0 });
+      for (const [id, f] of Object.entries(fichiers)) await ecrire("fichiers", f, id);
+      rendre();
+    };
+    t.append(s, b); document.body.append(t);
+    minuterieAnnuler = setTimeout(() => { t.remove(); annulable = null; }, 10000);
+  }
+
+  // ---------- Garages appris ----------
+  let garagesConnus = {};
+  const cleGarage = (g) => String(g || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .replace(/\b(garage|sarl|sas|eurl|sa|ets|etablissements|auto|autos|automobiles?)\b/g, "").replace(/[^a-z0-9]/g, "").slice(0, 24);
+  async function apprendreGarage(garage, vid) {
+    const k = cleGarage(garage); if (k.length < 3 || !vid) return;
+    garagesConnus[k] = garagesConnus[k] || {}; garagesConnus[k][vid] = (garagesConnus[k][vid] || 0) + 1;
+    await ecrire("meta", garagesConnus, "garagesConnus");
+  }
+  function voitureDuGarage(garage) {
+    const m = garagesConnus[cleGarage(garage)]; if (!m) return "";
+    const [vid] = Object.entries(m).filter(([id]) => etat.vehicules.get(id) && !etat.vehicules.get(id).supprime).sort((a, b) => b[1] - a[1])[0] || [];
+    return vid || "";
+  }
+
+  // ---------- Doublons ----------
+  function doublonDe(c) {
+    if (!c.date || c.cout == null) return null;
+    return actifs("evenements").find((e) => e.date === c.date && e.cout != null && Math.abs(Number(e.cout) - Number(c.cout)) < 0.01) || null;
+  }
+
+  let modeGestion = false;
   function ecranAccueil() {
     entete("Mes anciennes", null);
     const vs = actifs("vehicules").sort((a, b) => (a.annee || 0) - (b.annee || 0));
@@ -240,20 +566,38 @@
       ${nbAValider ? `<a class="bandeau lien-bandeau" href="#valider"><b>${nbAValider} document${nbAValider > 1 ? "s" : ""} à valider</b><span>›</span></a>` : ""}
       <div class="actions trois"><a class="btn" href="#importer">Importer des documents</a>
       <a class="btn second" href="#rappels">Rappels${nR ? ` (${nR})` : ""}</a></div>
+      <div class="raccourcis"><a href="#controle">Contrôle routier</a><a href="#depenses">Dépenses</a><a href="#contacts">Carnet d'adresses</a></div>
+      ${actifs("vehicules").length && (!derniereSauvegarde || Date.now() - derniereSauvegarde > 7 * 86400000) ? `<div class="bandeau lien-bandeau"><span>Pensez à sauvegarder vos données.</span>
+        <button type="button" class="btn petit" id="sauverVite">Sauvegarder maintenant</button></div>` : ""}
       <form id="fRech"><input id="chercher" type="search" placeholder="Rechercher : embrayage, Dupont…" aria-label="Rechercher"></form>
       ${al.length ? `<h2>À surveiller</h2>${al.map((a) => `<div class="alerte ${a.n}"><b>${esc(a.v.nom)}</b> — ${esc(a.t)}</div>`).join("")}` : ""}
-      </div><h2>Le garage</h2><div class="grille-voitures">
-      ${vs.map((v) => { const c = chiffres(v); return `<a class="carte" href="#v/${v.id}">
-        <h3>${esc(v.nom)}</h3><div class="meta">${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" "))}
+      </div><div class="titre-garage"><h2>Le garage</h2>
+      ${vs.length ? `<button type="button" class="btn second petit" id="gerer">${modeGestion ? "Annuler" : "Gérer"}</button>` : ""}</div>
+      ${modeGestion ? `<div class="bandeau">Cochez les voitures à supprimer, puis touchez « Supprimer ». Leurs interventions et documents seront aussi effacés.</div>` : ""}
+      <div class="grille-voitures">
+      ${vs.map((v) => { const c = chiffres(v); return modeGestion ? `<label class="carte choix-voiture"><input type="checkbox" name="sup" value="${v.id}">
+        <span><b>${esc(v.nom)}</b><span class="meta" style="display:block">${esc([v.marque, v.modele, v.annee, v.immatriculation].filter(Boolean).join(" · "))}</span>
+        <span class="meta" style="display:block">${c.nbDocs} document${c.nbDocs > 1 ? "s" : ""}</span></span></label>` : `<a class="carte" href="#v/${v.id}">
+        <h3>${esc(v.nom)}${etatHivernage(v) ? ` <span class="tag">En hivernage</span>` : ""}</h3><div class="meta">${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" "))}
         ${v.immatriculation ? " · " + esc(v.immatriculation) : ""}</div>
         <div class="chiffres"><div><b>${km(c.km) || "—"}</b><span>compteur</span></div>
         <div><b>${euros(c.depenses) || "0 €"}</b><span>travaux</span></div>
         <div><b>${c.nbDocs}</b><span>documents</span></div></div></a>`; }).join("")
         || `<p class="vide">Aucune voiture pour l'instant. Ajoutez la première.</p>`}</div>
+      ${modeGestion ? `<div class="actions"><button type="button" class="btn danger plein" id="supSel">Supprimer les voitures cochées</button></div>` : ""}
       <div class="actions"><a class="btn plein" href="#nouveau">+ Ajouter un véhicule</a>
       <a class="btn second plein" href="#sauvegarde">Sauvegarde et restauration</a></div>
       <p class="meta">Vos données restent uniquement dans ce téléphone : l'appli n'a pas le droit d'envoyer quoi que ce soit sur Internet.</p>
       <p class="meta version">Garage · version ${VERSION_APPLI} du ${DATE_VERSION}</p>`;
+    if ($("#gerer")) $("#gerer").onclick = () => { modeGestion = !modeGestion; ecranAccueil(); };
+    if ($("#supSel")) $("#supSel").onclick = async () => {
+      const ids = [...vue.querySelectorAll("input[name=sup]:checked")].map((c) => c.value);
+      if (!ids.length) { alert("Cochez d'abord les voitures à supprimer."); return; }
+      if (!confirm(`Supprimer ${ids.length} voiture${ids.length > 1 ? "s" : ""}, avec leurs interventions et documents ?`)) return;
+      await supprimerAvecAnnulation("vehicules", ids, `${ids.length} voiture${ids.length > 1 ? "s" : ""} supprimée${ids.length > 1 ? "s" : ""}`);
+      modeGestion = false; ecranAccueil();
+    };
+    if ($("#sauverVite")) $("#sauverVite").onclick = (e) => exporter(e.currentTarget);
     $("#fRech").onsubmit = (e) => { e.preventDefault(); const q = $("#chercher").value.trim(); if (q) location.hash = "recherche/" + encodeURIComponent(q); };
   }
 
@@ -272,10 +616,16 @@
     vue.innerHTML = `
       <div class="chiffres"><div><b>${km(c.km) || "—"}</b><span>compteur</span></div>
       <div><b>${euros(c.depenses) || "0 €"}</b><span>travaux</span></div>
-      <div><b>${euros(c.total) || "0 €"}</b><span>coût total</span></div></div>
+      <div><b>${euros(c.total) || "0 €"}</b><span>investi au total</span></div>
+      ${v.valeur_agreee ? `<div><b>${euros(v.valeur_agreee)}</b><span>valeur agréée</span></div>` : ""}
+      ${v.km_max_annuel ? `<div><b>${nb(kmCetteAnnee(v))} / ${nb(v.km_max_annuel)}</b><span>km cette année</span></div>` : ""}</div>
+      ${etatHivernage(v) ? `<div class="bandeau">En hivernage depuis le ${fr(etatHivernage(v).date)}.</div>` : ""}
       ${al.map((a) => `<div class="alerte ${a.n}">${esc(a.t)}</div>`).join("")}
       <div class="actions"><a class="btn" href="#v/${vid}/intervention">+ Intervention</a>
-      <a class="btn second" href="#v/${vid}/document">+ Document</a></div>
+      <a class="btn second" href="#v/${vid}/document">+ Document</a>
+      <label class="btn second" style="position:relative">+ Photos<input type="file" id="ajPhotos" multiple accept="image/*" style="position:absolute;inset:0;opacity:0;min-height:0"></label></div>
+      <div class="raccourcis"><a href="#controle/${vid}">Contrôle routier</a><a href="#v/${vid}/hivernage">${etatHivernage(v) ? "Remise en route" : "Hivernage"}</a>
+      <a href="#v/${vid}/pieces">Pièces (${(v.pieces || []).length})</a><a href="#v/${vid}/dossier">Dossier de vente</a></div>
       <div class="colonnes"><section><h2>Chronologie</h2>
       ${ev.length ? `<ul class="frise">${ev.map((e) => {
         const dj = docs.filter((d) => d.evenement_id === e.id);
@@ -285,16 +635,29 @@
         ${dj.map((d) => ` · <a href="#doc/${d.id}">${esc(d.titre)}</a>`).join("")}
         · <a href="#" data-sup-evt="${e.id}" style="color:var(--urgent)">supprimer</a></div></li>`; }).join("")}</ul>`
         : `<p class="vide">Aucune intervention enregistrée.</p>`}</section>
-      <section><h2>Documents (${docs.length})</h2>
-      ${docs.map((d) => `<a class="doc" href="#doc/${d.id}"><span>${esc(d.titre)}<br><span class="meta">${esc(CATS[d.categorie] || "")} ${fr(d.date)}</span></span><span class="meta">›</span></a>`).join("")
+      <section><h2>Carnet d'entretien</h2>
+      ${suiviEntretien(v).map((op) => `<div class="ligne-op ${op.etat}"><span><b>${esc(op.nom)}</b><br><span class="meta">${op.derniere
+        ? `Dernière : ${fr(op.derniere.date)}${op.derniere.km != null ? " · " + km(op.derniere.km) : ""}` : "Jamais enregistrée"}${op.prochaineDate || op.prochainKm
+        ? ` · Prochaine : ${[op.prochaineDate ? fr(op.prochaineDate) : "", op.prochainKm ? km(op.prochainKm) : ""].filter(Boolean).join(" ou ")}` : ""}</span></span>
+        <span class="etat">${{ a_faire: "À faire", bientot: "Bientôt", ok: "OK", inconnu: "?" }[op.etat]}</span></div>`).join("")}
+      <a class="lien-petit" href="#v/${vid}/plan">Personnaliser le carnet</a>
+      ${docs.some((d) => d.categorie === "photo") ? `<h2>Photos</h2><div class="galerie">${docs.filter((d) => d.categorie === "photo").slice(0, 12)
+        .map((d) => `<a href="#doc/${d.id}"><img data-doc="${d.id}" alt="${esc(d.titre)}"></a>`).join("")}</div>` : ""}
+      <h2>Documents (${docs.filter((d) => d.categorie !== "photo").length})</h2>
+      ${docs.filter((d) => d.categorie !== "photo").map((d) => `<a class="doc" href="#doc/${d.id}"><span>${esc(d.titre)}<br><span class="meta">${esc(CATS[d.categorie] || "")} ${fr(d.date)}</span></span><span class="meta">›</span></a>`).join("")
         || `<p class="vide">Aucun document.</p>`}
       <h2>Identité</h2><table>${ident.map(([k, x]) => `<tr><th>${k}</th><td>${esc(x)}</td></tr>`).join("")}</table>
       ${v.notes ? `<p>${esc(v.notes)}</p>` : ""}
-      <div class="actions"><a class="btn second plein" href="#v/${vid}/dossier">Dossier d'historique (PDF)</a>
-      <a class="btn second plein" href="#v/${vid}/modifier">Modifier la fiche</a></div></section></div>`;
-    vue.querySelectorAll("[data-sup-evt]").forEach((a) => a.onclick = async (e) => {
+      <div class="actions"><a class="btn second plein" href="#v/${vid}/modifier">Modifier la fiche</a></div></section></div>`;
+    const zone = vue;
+    libererImages(); chargerImages(zone);
+    $("#ajPhotos").onchange = async (e) => {
+      for (const f of e.target.files) await ajouterFichier(vid, f, { categorie: "photo", titre: "Photo", date: aujourdhui() });
+      rendre();
+    };
+    zone.querySelectorAll("[data-sup-evt]").forEach((a) => a.onclick = async (e) => {
       e.preventDefault();
-      if (confirm("Supprimer cette intervention ?")) { await supprimer("evenements", a.dataset.supEvt); rendre(); }
+      await supprimerAvecAnnulation("evenements", [a.dataset.supEvt], "Intervention supprimée"); rendre();
     });
   }
 
@@ -302,7 +665,8 @@
     ["annee", "Année", "number"], ["immatriculation", "Immatriculation", "text"], ["vin", "N° de châssis", "text"],
     ["numero_moteur", "N° moteur", "text"], ["date_achat", "Date d'achat", "date"], ["km_achat", "Km à l'achat", "number"],
     ["prix_achat", "Prix d'achat (€)", "number"], ["ct_prochain", "Prochain contrôle technique", "date"],
-    ["assureur", "Assureur", "text"], ["assurance_echeance", "Échéance assurance", "date"], ["valeur_agreee", "Valeur agréée (€)", "number"]];
+    ["assureur", "Assureur", "text"], ["assurance_echeance", "Échéance assurance", "date"], ["valeur_agreee", "Valeur agréée (€)", "number"],
+    ["km_max_annuel", "Kilométrage annuel autorisé par l'assurance", "number"]];
 
   function ecranFormVehicule(vid) {
     const v = vid ? etat.vehicules.get(vid) : { moteur_origine: 1, carte_grise_collection: 0 };
@@ -328,7 +692,7 @@
     };
     if (vid) $("#sup").onclick = async () => {
       if (confirm(`Supprimer « ${v.nom} », son historique et ses documents ?`)) {
-        await supprimer("vehicules", vid); location.hash = "";
+        await supprimerAvecAnnulation("vehicules", [vid], `« ${v.nom} » supprimée`); location.hash = "";
       }
     };
   }
@@ -422,7 +786,7 @@
       <div class="actions">${f ? `<a class="btn second" href="${urlApercu}" target="_blank" rel="noopener">Ouvrir en plein écran</a>` : ""}
       <button class="btn danger" id="sup">Supprimer</button></div>`;
     $("#sup").onclick = async () => {
-      if (confirm("Supprimer ce document ?")) { await supprimer("documents", did); location.hash = "v/" + d.vehicule_id; }
+      await supprimerAvecAnnulation("documents", [did], "Document supprimé"); location.hash = "v/" + d.vehicule_id;
     };
   }
 
@@ -459,7 +823,19 @@
       <label class="btn second plein" style="position:relative">Choisir un fichier de sauvegarde
         <input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <p id="msg" class="meta" aria-live="polite"></p>
+      <h2>Repartir de zéro</h2>
+      <p class="meta">Efface toutes les voitures, interventions, documents et documents en attente de ce téléphone. Faites d'abord une sauvegarde si vous voulez garder quelque chose.</p>
+      <button type="button" class="btn danger plein" id="raz">Tout effacer</button>
       <p class="meta version">Garage · version ${VERSION_APPLI} du ${DATE_VERSION}</p>`;
+    $("#raz").onclick = async () => {
+      if (!confirm("Effacer TOUTES les données du Garage sur ce téléphone ?")) return;
+      if (!confirm("Vraiment tout effacer ? Cette action est définitive.")) return;
+      for (const n of [...TABLES, "fichiers", "aimporter"]) await req(magasin(n, "readwrite").clear());
+      for (const t of TABLES) etat[t].clear();
+      await ecrire("meta", [], "documentsVus");
+      garagesConnus = {}; await ecrire("meta", {}, "garagesConnus");
+      await compterAValider(); location.hash = "";
+    };
     $("#exp").onclick = (e) => exporter(e.currentTarget);
     $("#imp").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
@@ -481,9 +857,15 @@
       <table><tr><th style="width:auto">Date</th><th style="width:auto">Intervention</th><th style="width:auto">Coût</th></tr>
       ${ev.map((e) => `<tr><td>${fr(e.date)}<br><span class="meta">${km(e.km)}</span></td><td><b>${esc(e.titre)}</b>
         <br><span class="meta">${esc([e.description, e.garage].filter(Boolean).join(" — "))}</span></td><td style="white-space:nowrap">${euros(e.cout)}</td></tr>`).join("")}</table>
-      <p><b>Total des travaux : ${euros(c.depenses) || "0 €"}</b></p>
-      <h2>Justificatifs (${docs.length})</h2>
-      <table>${docs.map((d) => `<tr><td>${fr(d.date)}</td><td>${esc(CATS[d.categorie] || "")}</td><td>${esc(d.titre)}</td></tr>`).join("")}</table>`;
+      <p><b>Total des travaux : ${euros(c.depenses) || "0 €"}</b>${(v.pieces || []).length ? ` · ${(v.pieces || []).length} pièces référencées` : ""}</p>
+      ${docs.some((d) => d.categorie === "photo") ? `<h2>Photos</h2><div class="galerie">${docs.filter((d) => d.categorie === "photo").slice(0, 8)
+        .map((d) => `<img data-doc="${d.id}" alt="${esc(d.titre)}">`).join("")}</div>` : ""}
+      <h2>Justificatifs (${docs.filter((d) => d.categorie !== "photo").length})</h2>
+      <table>${docs.filter((d) => d.categorie !== "photo").map((d) => `<tr><td>${fr(d.date)}</td><td>${esc(CATS[d.categorie] || "")}</td><td>${esc(d.titre)}</td></tr>`).join("")}</table>
+      <h2 class="saut">Annexes : copie des justificatifs</h2>
+      ${docs.filter((d) => d.categorie !== "photo").slice().reverse().map((d) => `<figure class="annexe"><figcaption class="meta">${fr(d.date)} · ${esc(d.titre)}</figcaption>
+        <img data-doc="${d.id}" alt="${esc(d.titre)}"></figure>`).join("") || `<p class="vide">Aucun justificatif.</p>`}`;
+    libererImages(); chargerImages(vue);
     $("#imprimer").onclick = () => window.print();
   }
 
@@ -555,7 +937,7 @@
     const r = {};
 
     // Type de document
-    r.type_document = /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE|\bD\.\s?1\b.*\n?.*\bD\.\s?3\b/.test(T) ? "carte_grise"
+    r.type_document = /CERTIFICAT D.?IMMATRICULATION/.test(T) || (/\bD\.\s?1\b/.test(T) && /\bD\.\s?3\b/.test(T) && /\bE\.\s/.test(T)) ? "carte_grise"
       : /CONTR[ÔO]LE TECHNIQUE|PROC[ÈE]S[- ]VERBAL/.test(T) ? "controle_technique"
       : /ATTESTATION D.?ASSURANCE|CARTE VERTE|CERTIFICAT D.?ASSURANCE|M[ÉE]MO V[ÉE]HICULE ASSUR/.test(T) ? "assurance"
       : "facture";
@@ -567,9 +949,14 @@
     r.numero_moteur = propre(apres(t, "(?:n[°o]\\s*(?:de\\s*)?moteur|moteur\\s*n[°o]|num[ée]ro\\s+(?:de\\s+)?moteur|type\\s+moteur)", "([A-Z0-9][A-Z0-9\\-\\/ ]{2,20})"), 20);
 
     // Immatriculation
-    const etiqA = apres(t, "\\bA\\.", "([A-Z0-9][A-Z0-9 \\-]{4,12})");
-    const im = (etiqA + " " + T).match(/\b([A-Z]{2})[\s-]?(\d{3})[\s-]?([A-Z]{2})\b/) || T.match(/\b(\d{1,4})\s?([A-Z]{1,3})\s?(\d{2}|2A|2B)\b/);
-    r.immatriculation = im ? im.slice(1).join("-") : "";
+    const SIGLES = /^(TVA|TTC|HT|EUR|DU|LE|LA|DE|DES|ET|EN|AU|NO|REF|FAC|CB|SA|SAS|SARL|RCS|TEL|FAX|KM|CV|N|PU|QTE)$/;
+    const siv = T.match(/\b(?!WW)([A-HJ-NP-TV-Z]{2})[\s-]?(\d{3})[\s-]?([A-HJ-NP-TV-Z]{2})\b/);
+    let im = siv && !SIGLES.test(siv[1]) && !SIGLES.test(siv[3]) ? siv.slice(1) : null;
+    if (!im) {
+      const ctx = T.match(/(?:IMMAT\w*|PLAQUE|\bA\.)\s*[:\-]?\s*(\d{1,4})[\s-]?([A-Z]{2,3})[\s-]?(\d{2}|2A|2B)\b/);
+      if (ctx && !SIGLES.test(ctx[2])) im = ctx.slice(1);
+    }
+    r.immatriculation = im ? im.join("-") : "";
 
     // Marque, modèle (carte grise : D.1, D.3 ; sinon nom de marque connu dans le texte)
     let marque = propre(apres(t, "\\bD\\.\\s?1\\.?", "([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ \\-]{1,25})"), 25);
@@ -582,7 +969,8 @@
       if (ligne) modele = (ligne.toUpperCase().split(marque)[1] || "").replace(/^[\s:\-]+/, "")
         .split(/\s{2,}|[,;]|\s\d+[,.]\d{2}|\s(?:IMMAT\w*|N°|KM|DU|LE|DE|EN)\b/)[0].split(/\s+/).slice(0, 3).join(" ");
     }
-    modele = String(modele || "").replace(/\s{2,}.*$/, "");
+    modele = String(modele || "").replace(/\s{2,}.*$/, "").trim();
+    if (/^(SUR|LE|LA|LES|DE|DU|DES|ET|EN|AU|AUX|POUR|PAR|AVEC|L|D|UN|UNE|A)\b/i.test(modele) || modele.length < 2) modele = "";
     r.modele = String(modele || "").trim().slice(0, 30);
 
     // Première mise en circulation (B sur la carte grise) → année
@@ -686,7 +1074,7 @@
     if (!c.annee && c.date_premiere_immatriculation) c.annee = Number(c.date_premiere_immatriculation.slice(0, 4));
     if (c.type_document === "controle_technique") c.type = "controle_technique";
     if (!c.titre) c.titre = c.description ? c.description.split(/[,;\n]/)[0].slice(0, 60) : TYPES_DOC[c.type_document];
-    c.vehicule_id = devinerVoiture(c, element.texte);
+    c.vehicule_id = devinerVoiture(c, element.texte) || voitureDuGarage(c.garage);
     return c;
   }
 
@@ -809,7 +1197,7 @@
       if (autre) { autre.docs.push(...docs); for (const k of ["marque", "modele", "annee", "immatriculation", "vin", "numero_moteur"]) autre[k] = autre[k] || v[k]; }
       else res.push(v);
     }
-    return res.filter((v) => v.marque || v.modele || v.immatriculation || v.vin)
+    return res.filter((v) => v.marque || v.vin || v.docs.some((d) => d.champs.type_document === "carte_grise"))
       .map((v) => ({ ...v, carteGrise: v.docs.some((d) => d.champs.type_document === "carte_grise") }))
       .sort((a, b) => (b.carteGrise - a.carteGrise) || (b.docs.length - a.docs.length));
   }
@@ -845,7 +1233,7 @@
     vue.innerHTML = `${trouvees.length ? `<h2>Véhicules trouvés dans vos documents (${trouvees.length})</h2>
       <p class="meta">Cochez uniquement <b>vos</b> voitures. Les plus documentées sont en haut.</p>
       <form id="fTrouvees"><div class="grille-voitures">${trouvees.map((v, i) => `<label class="carte choix-voiture">
-        <input type="checkbox" name="v${i}" ${v.carteGrise && i < 8 ? "checked" : ""}>
+        <input type="checkbox" name="v${i}">
         <span><b>${esc([v.marque, v.modele].filter(Boolean).join(" ") || "Véhicule")}</b>
         <span class="meta" style="display:block">${esc([v.annee, v.immatriculation, v.vin ? "châssis " + v.vin : ""].filter(Boolean).join(" · "))}</span>
         <span class="meta" style="display:block">${v.docs.length} document${v.docs.length > 1 ? "s" : ""}${v.carteGrise ? " · carte grise trouvée" : ""}${v.collection ? " · collection" : ""}</span></span>
@@ -853,15 +1241,18 @@
       <label class="case"><input type="checkbox" name="ecarter" checked> Écarter les documents des véhicules non cochés</label>
       <div class="actions"><button class="btn plein" id="creerCochees">Créer les voitures cochées</button></div></form>
       <h2>Documents à valider</h2>` : ""}
-      <p class="meta">${liste.length} document${liste.length > 1 ? "s" : ""} en attente. Vérifiez puis validez : les factures rejoignent la chronologie, et la fiche de la voiture est complétée avec ce que vous cochez.</p>
-      <div class="grille-factures">${liste.map((x) => {
-        const c = x.champs, url = x.blob ? URL.createObjectURL(x.blob) : "";
+      <div class="titre-garage"><p class="meta" style="margin:0">${liste.length} document${liste.length > 1 ? "s" : ""} en attente. Vérifiez puis validez : les factures rejoignent la chronologie, et la fiche de la voiture est complétée avec ce que vous cochez.</p>
+      <button type="button" class="btn danger petit" id="toutIgnorer">Tout ignorer</button></div>
+      <div class="grille-factures">${liste.map((x, i) => {
+        const c = x.champs, url = x.blob ? URL.createObjectURL(x.blob) : "", dbl = doublonDe(c);
         if (url) urlsValider.push(url);
         const image = x.blob && x.blob.type.startsWith("image/");
         const avecEvt = !["carte_grise", "assurance", "autre"].includes(c.type_document);
         return `<form class="carte facture" data-id="${x.id}">
           <div class="apercu-facture">${image ? `<img src="${url}" alt="Document ${esc(x.nom)}">` : `<div class="pdf">${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
-          <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}</p>
+          <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}${(x.pages || []).length ? ` · ${x.pages.length + 1} pages` : ""}</p>
+          ${dbl ? `<div class="avert">Déjà enregistrée ? Une intervention du ${fr(dbl.date)} à ${euros(dbl.cout)} existe déjà (${esc(etat.vehicules.get(dbl.vehicule_id)?.nom || "")} : ${esc(dbl.titre)}).</div>` : ""}
+          ${i > 0 ? `<button type="button" class="btn second petit" data-page>C'est une page de la facture précédente</button>` : ""}
           <div class="deux"><label>Document<select name="type_document">${Object.entries(TYPES_DOC).map(([k, l]) => `<option value="${k}" ${k === c.type_document ? "selected" : ""}>${l}</option>`).join("")}</select></label>
           <label>Voiture<select name="vehicule_id" required>${opts(c.vehicule_id)}</select></label></div>
           <fieldset class="bloc-evt" ${avecEvt ? "" : "hidden"}><legend class="meta">Intervention à ajouter à la chronologie</legend>
@@ -888,9 +1279,21 @@
       for (const v of cochees) await creerVoitureTrouvee(v);
       await compterAValider(); ecranValider();
     };
+    $("#toutIgnorer").onclick = async () => {
+      if (!confirm(`Ignorer les ${liste.length} documents en attente ? Ils ne seront pas enregistrés.`)) return;
+      for (const x of liste) await effacer("aimporter", x.id);
+      await compterAValider(); ecranValider();
+    };
     vue.querySelectorAll("form.facture").forEach((f) => {
       const x = liste.find((y) => y.id === f.dataset.id);
       f.querySelector("[name=vehicule_id]").onchange = (e) => { f.querySelector(".zone-fiche").innerHTML = lignesFiche(x.champs, e.target.value); };
+      const bp = f.querySelector("[data-page]");
+      if (bp) bp.onclick = async () => {
+        const prec = liste[liste.indexOf(x) - 1];
+        prec.pages = [...(prec.pages || []), ...(x.blob ? [x.blob] : []), ...(x.pages || [])];
+        prec.texte = [prec.texte, x.texte].filter(Boolean).join("\n");
+        await ecrire("aimporter", prec); await effacer("aimporter", x.id); await compterAValider(); ecranValider();
+      };
       f.querySelector("[name=type_document]").onchange = (e) => { f.querySelector(".bloc-evt").hidden = ["carte_grise", "assurance", "autre"].includes(e.target.value); };
       f.onsubmit = async (e) => {
         e.preventDefault();
@@ -928,13 +1331,18 @@
 
         // 3. Le document lui-même
         if (x.blob) {
-          const cat = { facture: "facture", controle_technique: "doc_technique", carte_grise: "carte_grise", assurance: "assurance" }[td] || "autre";
+          const cat = { facture: "facture", controle_technique: "ct", carte_grise: "carte_grise", assurance: "assurance" }[td] || "autre";
           const d = { id: nouvelId(), vehicule_id: vid, evenement_id: evt ? evt.id : null, categorie: cat,
             titre: evt ? `${TYPES_DOC[td]} — ${evt.titre}` : TYPES_DOC[td], date: evt ? evt.date : (x.champs.date || null),
             nom_origine: x.nom, type_mime: x.blob.type || null, taille: x.blob.size };
           await ecrire("fichiers", { blob: x.blob }, d.id);
           await sauver("documents", d);
+          for (const [n, page] of (x.pages || []).entries()) {
+            const dp = { ...d, id: nouvelId(), titre: `${d.titre} (page ${n + 2})`, type_mime: page.type || null, taille: page.size };
+            await ecrire("fichiers", { blob: page }, dp.id); await sauver("documents", dp);
+          }
         }
+        if (evt && evt.garage) await apprendreGarage(evt.garage, vid);
 
         // 4. Prochain contrôle technique : date lue sur le PV, sinon calculée (5 ans en collection, 2 ans sinon)
         if (evt && evt.type === "controle_technique" && !maj.ct_prochain) {
@@ -961,11 +1369,11 @@
     for (const v of actifs("vehicules")) {
       if (v.ct_prochain) out.push({ cle: `ct-${v.id}-${v.ct_prochain}`, titre: `${v.nom} : contrôle technique avant le ${fr(v.ct_prochain)}`, date: moinsJours(v.ct_prochain, 30) });
       if (v.assurance_echeance) out.push({ cle: `as-${v.id}-${v.assurance_echeance}`, titre: `${v.nom} : échéance d'assurance le ${fr(v.assurance_echeance)}`, date: moinsJours(v.assurance_echeance, 15) });
-      const ev = evenementsDe(v.id);
-      for (const r of REGLES) {
-        const d = ev.find((e) => [e.titre, e.description].some((x) => x && x.toLocaleLowerCase("fr").includes(r.mot)));
-        if (d && d.date) { const p = plusMois(d.date, r.mois); out.push({ cle: `${r.mot}-${v.id}-${p}`, titre: `${v.nom} : ${r.nom.toLowerCase()} à prévoir`, date: p }); }
-      }
+      for (const op of suiviEntretien(v)) if (op.prochaineDate)
+        out.push({ cle: `op-${op.nom}-${v.id}-${op.prochaineDate}`, titre: `${v.nom} : ${op.nom.toLowerCase()} à prévoir`, date: op.prochaineDate });
+      const h = etatHivernage(v);
+      if (h) { const an = Number(h.date.slice(0, 4)) + (h.date.slice(5) > "03-15" ? 1 : 0);
+        out.push({ cle: `printemps-${v.id}-${an}`, titre: `${v.nom} : remise en route après l'hivernage`, date: `${an}-03-15` }); }
     }
     return out.map((e) => ({ ...e, date: e.date < auj ? auj : e.date })).sort((a, b) => a.date.localeCompare(b.date));
   }
@@ -979,6 +1387,9 @@
       ${nouveaux.map((e) => `<div class="alerte bientot"><b>${fr(e.date)}</b> — ${esc(e.titre)}</div>`).join("") || `<p class="vide">Tous les rappels sont déjà dans l'app Rappels.</p>`}
       ${nouveaux.length ? `<div class="actions"><button class="btn plein" id="envoyer">Envoyer à l'app Rappels</button></div>
       <p class="meta">Dans le menu qui s'ouvre, choisissez <b>Rappels Garage</b>.</p>` : ""}
+      <h2>Dans le Calendrier</h2>
+      <p class="meta">Le plus simple : ajoute toutes les échéances au Calendrier de l'iPhone, avec une alerte le jour même à 9 h. Aucun raccourci nécessaire.</p>
+      <div class="actions"><button class="btn second plein" id="ics">Ajouter les ${tous.length} échéances au Calendrier</button></div>
       <p id="msg" class="meta" aria-live="polite"></p>
       <details><summary class="meta">Déjà envoyés (${tous.length - nouveaux.length})</summary>
       ${tous.filter((e) => envoyes.has(e.cle)).map((e) => `<div class="meta">${fr(e.date)} — ${esc(e.titre)}</div>`).join("")}
@@ -993,13 +1404,40 @@
       } catch (err) { if (err.name !== "AbortError") $("#msg").textContent = "Envoi impossible : " + err.message; }
     };
     $("#raz").onclick = async () => { await ecrire("meta", [], "rappelsEnvoyes"); ecranRappels(); };
+    $("#ics").onclick = async () => {
+      if (!tous.length) { $("#msg").textContent = "Aucune échéance à ajouter."; return; }
+      const f = fichierCalendrier(tous);
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: "Échéances Garage" });
+        else { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); }
+        $("#msg").textContent = "Choisissez « Calendrier », puis « Tout ajouter ».";
+      } catch (err) { if (err.name !== "AbortError") $("#msg").textContent = "Impossible : " + err.message; }
+    };
   }
 
+  // Mode tablette (iPhone Duo déplié, iPad) : la liste des voitures reste à gauche de la fiche
+  function avecListe(vid, afficher) {
+    const racine = $("#vue");
+    if (innerWidth < 900 || !actifs("vehicules").length) { vue = racine; afficher(); return; }
+    racine.innerHTML = `<div class="split"><nav class="liste-cote" aria-label="Vos voitures">${actifs("vehicules").sort((a, b) => (a.annee || 0) - (b.annee || 0))
+      .map((v) => `<a href="#v/${v.id}" class="${v.id === vid ? "actif" : ""}"><b>${esc(v.nom)}</b><span class="meta">${esc([v.marque, v.modele].filter(Boolean).join(" "))}</span></a>`).join("")}
+      <a class="btn second" href="#nouveau">+ Ajouter</a><a class="btn second" href="#">Accueil</a></nav><div id="detail"></div></div>`;
+    vue = $("#detail");
+    try { afficher(); } finally { vue = racine; }
+  }
   function rendre() {
+    vue = $("#vue");
     const h = decodeURIComponent(location.hash.replace(/^#/, ""));
     let m;
     if (h === "nouveau") ecranFormVehicule(null);
     else if (h === "sauvegarde") ecranSauvegarde();
+    else if (h === "contacts") ecranContacts();
+    else if (h === "depenses") ecranDepenses();
+    else if (h === "controle") ecranControle(null);
+    else if ((m = h.match(/^controle\/([\w-]+)$/))) ecranControle(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/plan$/))) avecListe(m[1], () => ecranPlan(m[1]));
+    else if ((m = h.match(/^v\/([\w-]+)\/hivernage$/))) avecListe(m[1], () => ecranHivernage(m[1]));
+    else if ((m = h.match(/^v\/([\w-]+)\/pieces$/))) avecListe(m[1], () => ecranPieces(m[1]));
     else if (h === "importer") ecranImporter();
     else if (h === "valider") ecranValider();
     else if (h === "rappels") ecranRappels();
@@ -1007,7 +1445,7 @@
     else if ((m = h.match(/^v\/([\w-]+)\/modifier$/))) ecranFormVehicule(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/intervention$/))) ecranIntervention(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/document$/))) ecranDocument(m[1]);
-    else if ((m = h.match(/^v\/([\w-]+)$/))) ecranVehicule(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)$/))) avecListe(m[1], () => ecranVehicule(m[1]));
     else if ((m = h.match(/^doc\/([\w-]+)$/))) ecranApercu(m[1]);
     else if ((m = h.match(/^recherche\/(.+)$/))) ecranRecherche(m[1]);
     else ecranAccueil();

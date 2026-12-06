@@ -115,3 +115,18 @@ doublons.
 Chaque fiche porte un identifiant unique et sa date de modification. La
 synchronisation avec le PC et le branchement sur l'assistant pourront donc
 s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
+
+## Nouveautés de la version 7
+- Carnet d'entretien adapté à chaque modèle (2CV/Méhari, Porsche 911 air, Combi VW), personnalisable.
+- Hivernage et remise en route, avec check-lists.
+- Plafond de kilomètres de l'assurance, avec alerte à 80 %.
+- Mode contrôle routier : carte grise, assurance et CT en un écran.
+- Galerie photos, pièces et références, carnet d'adresses.
+- Dépenses par année et par voiture, coût au km, comparaison avec la valeur agréée.
+- Dossier de vente avec photos et copies des justificatifs.
+- Export des échéances vers le Calendrier de l'iPhone (.ics, alerte à 9 h).
+- Bouton « Annuler » pendant 10 s après chaque suppression.
+- Mode tablette : liste des voitures à gauche quand l'iPhone est déplié.
+- Bouton « Sauvegarder maintenant » sur l'accueil.
+- Import : factures de plusieurs pages, détection des doublons, garages retenus (une facture d'un garage connu va directement sur la bonne voiture).
+- Facultatif : Apple Intelligence dans le raccourci pour une lecture plus fine. Tout reste sur l'iPhone.
