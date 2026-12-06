@@ -149,3 +149,9 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 
 ## Version 11
 - Import du dossier Garage-Scan : chaque photo + son fichier texte du même nom. Tout est rempli automatiquement.
+
+## Version 13
+- Photo de chaque voiture : sur l'accueil et en haut de sa fiche. Touchez la zone en haut de la fiche pour l'ajouter ou la changer.
+
+## Version 14
+- Les mises à jour s'installent toutes seules à l'ouverture de l'appli. Le bandeau, s'il apparaît pendant une saisie, est centré et cliquable.

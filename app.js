@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "12";
-  const DATE_VERSION = "06/12/2026 (v12)";
+  const VERSION_APPLI = "14";
+  const DATE_VERSION = "06/12/2026 (v14)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -578,6 +578,7 @@
       ${vs.map((v) => { const c = chiffres(v); return modeGestion ? `<label class="carte choix-voiture"><input type="checkbox" name="sup" value="${v.id}">
         <span><b>${esc(v.nom)}</b><span class="meta" style="display:block">${esc([v.marque, v.modele, v.annee, v.immatriculation].filter(Boolean).join(" · "))}</span>
         <span class="meta" style="display:block">${c.nbDocs} document${c.nbDocs > 1 ? "s" : ""}</span></span></label>` : `<a class="carte" href="#v/${v.id}">
+        ${photoDe(v) ? `<img class="photo-voiture" data-doc="${photoDe(v)}" alt="">` : ""}
         <h3>${esc(v.nom)}${etatHivernage(v) ? ` <span class="tag">En hivernage</span>` : ""}</h3><div class="meta">${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" "))}
         ${v.immatriculation ? " · " + esc(v.immatriculation) : ""}</div>
         <div class="chiffres"><div><b>${km(c.km) || "—"}</b><span>compteur</span></div>
@@ -597,6 +598,7 @@
       await supprimerAvecAnnulation("vehicules", ids, `${ids.length} voiture${ids.length > 1 ? "s" : ""} supprimée${ids.length > 1 ? "s" : ""}`);
       modeGestion = false; ecranAccueil();
     };
+    libererImages(); chargerImages(vue);
     if ($("#sauverVite")) $("#sauverVite").onclick = (e) => exporter(e.currentTarget);
     $("#fRech").onsubmit = (e) => { e.preventDefault(); const q = $("#chercher").value.trim(); if (q) location.hash = "recherche/" + encodeURIComponent(q); };
   }
@@ -614,6 +616,10 @@
       ["Assurance", [v.assureur, fr(v.assurance_echeance), euros(v.valeur_agreee)].filter(Boolean).join(" · ")]]
       .filter(([, x]) => x);
     vue.innerHTML = `
+      <label class="photo-tete">${photoDe(v) ? `<img class="photo-voiture grande" data-doc="${photoDe(v)}" alt="Photo de ${esc(v.nom)}">`
+        : `<span class="photo-vide">+ Ajouter une photo de la voiture</span>`}
+        <span class="changer-photo">${photoDe(v) ? "Changer la photo" : ""}</span>
+        <input type="file" id="photoVoiture" accept="image/*" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <div class="chiffres"><div><b>${km(c.km) || "—"}</b><span>compteur</span></div>
       <div><b>${euros(c.depenses) || "0 €"}</b><span>travaux</span></div>
       <div><b>${euros(c.total) || "0 €"}</b><span>investi au total</span></div>
@@ -651,6 +657,11 @@
       <div class="actions"><a class="btn second plein" href="#v/${vid}/modifier">Modifier la fiche</a></div></section></div>`;
     const zone = vue;
     libererImages(); chargerImages(zone);
+    $("#photoVoiture").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const d = await ajouterFichier(vid, f, { categorie: "photo", titre: "Photo de la voiture", date: aujourdhui() });
+      await sauver("vehicules", { ...etat.vehicules.get(vid), photo_doc: d.id }); rendre();
+    };
     $("#ajPhotos").onchange = async (e) => {
       for (const f of e.target.files) await ajouterFichier(vid, f, { categorie: "photo", titre: "Photo", date: aujourdhui() });
       rendre();
@@ -718,6 +729,14 @@
       nom_origine: nomOrig, type_mime: blob.type || fichier.type || null, taille: blob.size };
     await ecrire("fichiers", { blob }, d.id);
     await sauver("documents", d);
+    return d;
+  }
+  // Photo de la voiture : celle choisie, sinon la première de sa galerie
+  function photoDe(v) {
+    const d = v.photo_doc && etat.documents.get(v.photo_doc);
+    if (d && !d.supprime) return d.id;
+    const p = documentsDe(v.id).find((x) => x.categorie === "photo");
+    return p ? p.id : null;
   }
 
   function ecranIntervention(vid) {
@@ -1608,9 +1627,17 @@
     const deja = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register("sw.js").then((reg) => {
       reg.update().catch(() => {});
+      // Vérifie aussi à chaque retour dans l'appli
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
       reg.addEventListener("updatefound", () => {
         const w = reg.installing;
-        if (w) w.addEventListener("statechange", () => { if (w.state === "activated" && deja) bandeauMiseAJour(); });
+        if (w) w.addEventListener("statechange", () => {
+          if (w.state !== "activated" || !deja) return;
+          // Pas de saisie en cours : on recharge tout de suite, sans rien demander
+          const enSaisie = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+          if (!enSaisie && !/nouveau|modifier|intervention|document|valider/.test(location.hash)) location.reload();
+          else bandeauMiseAJour();
+        });
       });
     }).catch(() => {});
   }
