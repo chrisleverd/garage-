@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "14";
-  const DATE_VERSION = "06/12/2026 (v14)";
+  const VERSION_APPLI = "15";
+  const DATE_VERSION = "06/12/2026 (v15)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -726,7 +726,7 @@
     const nomOrig = blob === fichier ? fichier.name : fichier.name.replace(/\.\w+$/, "") + ".jpg";
     const d = { id: nouvelId(), vehicule_id: vid, evenement_id: meta.evenement_id || null,
       categorie: meta.categorie || "facture", titre: meta.titre || nomOrig, date: meta.date || null,
-      nom_origine: nomOrig, type_mime: blob.type || fichier.type || null, taille: blob.size };
+      nom_origine: nomOrig, type_mime: blob.type || fichier.type || null, taille: blob.size, texte: meta.texte || null };
     await ecrire("fichiers", { blob }, d.id);
     await sauver("documents", d);
     return d;
@@ -752,41 +752,112 @@
       <label>Coût (€)<input name="cout" type="number" step="0.01" inputmode="decimal"></label></div>
       <label>Garage / intervenant<input name="garage"></label>
       <label>Facture ou photo<input type="file" name="fichier" accept="image/*,application/pdf"></label>
+      <p class="meta" id="lecture" aria-live="polite">Choisissez la facture : l'appli lit son texte et remplit les champs.</p>
+      <div id="lignesLues"></div>
       <button class="btn plein">Enregistrer</button></form>`;
+    let lignes = [];
+    // Facture choisie : lecture du texte et remplissage des champs, à vérifier avant d'enregistrer
+    $("#f").fichier.onchange = async (e) => {
+      const fi = e.target.files[0], f = $("#f"), msg = $("#lecture"); if (!fi) return;
+      const bouton = f.querySelector("button.btn.plein"); bouton.disabled = true;
+      msg.textContent = "Lecture du texte…";
+      const texte = await lireTexte(fi, pourcent(msg));
+      bouton.disabled = false;
+      if (!texte) { msg.textContent = "Aucun texte trouvé sur ce document : remplissez les champs vous-même."; return; }
+      const c = preparer({ texte });
+      if (c.date) f.date.value = c.date;
+      if (c.type && TYPES[c.type]) f.type.value = c.type;
+      if (c.titre) f.titre.value = c.titre;
+      if (c.description) f.description.value = c.description;
+      if (c.km != null) f.km.value = c.km;
+      if (c.cout != null) f.cout.value = c.cout;
+      if (c.garage) f.garage.value = c.garage;
+      lignes = c.lignes || [];
+      $("#lignesLues").innerHTML = lignes.length ? `<details class="pieces-facture" open><summary><b>${lignes.length} lignes lues sur la facture</b> · cochez les pièces à ranger dans « Pièces »</summary>
+        ${lignes.map((l, j) => `<label class="ligne-fiche"><input type="checkbox" name="piece" value="${j}" ${l.piece ? "checked" : ""}>
+        <span>${esc(l.nom)}${l.qte && l.qte !== 1 ? ` ×${esc(String(l.qte).replace(".", ","))}` : ""}</span><span class="meta">${l.total != null ? euros(l.total) : ""}</span></label>`).join("")}</details>` : "";
+      f.querySelector("textarea").rows = 8;
+      msg.textContent = "✓ Champs remplis d'après la facture : vérifiez-les avant d'enregistrer.";
+      e.target.texteLu = texte;
+    };
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target), bouton = e.target.querySelector("button");
       bouton.disabled = true; bouton.textContent = "Enregistrement…";
       const evt = { id: nouvelId(), vehicule_id: vid, date: fd.get("date"), type: fd.get("type"),
         titre: fd.get("titre").trim(), description: fd.get("description").trim() || null,
-        km: nombre(fd.get("km")), cout: nombre(fd.get("cout")), garage: fd.get("garage").trim() || null };
+        km: nombre(fd.get("km")), cout: nombre(fd.get("cout")), garage: fd.get("garage").trim() || null,
+        lignes: lignes.length ? lignes : undefined };
       await sauver("evenements", evt);
+      const choisies = fd.getAll("piece").map(Number).map((j) => lignes[j]).filter(Boolean);
+      if (choisies.length) {
+        const vv = etat.vehicules.get(vid);
+        await sauver("vehicules", { ...vv, pieces: [...(vv.pieces || []), ...choisies.map((l) => ({ id: nouvelId(), nom: l.nom, reference: "",
+          fournisseur: evt.garage || "", prix: l.total, date: evt.date, evenement_id: evt.id,
+          notes: `${l.qte && l.qte !== 1 ? "Quantité " + String(l.qte).replace(".", ",") + " · " : ""}Facture du ${fr(evt.date)}` }))] });
+      }
       const f = fd.get("fichier");
-      if (f && f.size) await ajouterFichier(vid, f, { evenement_id: evt.id, titre: "Facture — " + evt.titre, date: evt.date });
+      if (f && f.size) await ajouterFichier(vid, f, { evenement_id: evt.id, titre: "Facture — " + evt.titre, date: evt.date, texte: e.target.fichier.texteLu });
+      if (evt.garage) await apprendreGarage(evt.garage, vid);
       location.hash = "v/" + vid;
     };
   }
 
+  // Documents liés à une voiture : anciennes factures, historique, ancien propriétaire, expertise…
+  // Le texte de chaque document est lu dans l'iPhone : catégorie, date et titre proposés, texte cherchable.
+  function categorieDuTexte(t, a) {
+    const T = String(t || "").toUpperCase();
+    if (/F\.?F\.?V\.?E|F[ÉE]D[ÉE]RATION FRAN[ÇC]AISE DES V[ÉE]HICULES D.?[ÉE]POQUE/.test(T)) return "ffve";
+    if (/RAPPORT D.?EXPERTISE|EXPERT(ISE)? AUTOMOBILE|VALEUR AGR[ÉE]{1,2}E/.test(T)) return "expertise";
+    if (/HISTORIQUE|ANCIEN PROPRI[ÉE]TAIRE|CERTIFICAT DE CESSION|CARNET D.?ENTRETIEN|CARNET DE BORD/.test(T)) return "historique";
+    if (/REVUE TECHNIQUE|MANUEL D.?ATELIER|NOTICE D.?ENTRETIEN|CATALOGUE DE PI[ÈE]CES/.test(T)) return "doc_technique";
+    return { facture: /FACTURE|TOTAL|TTC|MONTANT/.test(T) ? "facture" : "autre", controle_technique: "ct", carte_grise: "carte_grise", assurance: "assurance" }[a.type_document] || "autre";
+  }
   function ecranDocument(vid) {
     const v = etat.vehicules.get(vid);
     if (!v) { location.hash = ""; return; }
-    entete("Document", `#v/${vid}`);
+    entete("Documents", `#v/${vid}`);
     const ev = evenementsDe(vid);
-    vue.innerHTML = `<form id="f">
-      <label>Fichier ou photo *<input type="file" name="fichier" accept="image/*,application/pdf" required></label>
-      <label>Catégorie<select name="categorie">${Object.entries(CATS).map(([k, l]) => `<option value="${k}" ${k === "doc_technique" ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <label>Titre<input name="titre" placeholder="ex. : Revue technique RTA"></label>
-      <label>Date<input type="date" name="date"></label>
+    vue.innerHTML = `<p class="meta">Anciennes factures, historique, documents de l'ancien propriétaire, expertise, revue technique…
+      Vous pouvez en choisir plusieurs : l'appli lit leur texte (dans l'iPhone, sans Internet), propose la catégorie, la date et le titre,
+      et le texte devient cherchable depuis l'accueil.</p>
+      <form id="f">
+      <label>Fichiers ou photos *<input type="file" name="fichier" multiple accept="image/*,application/pdf" required></label>
+      <label>Catégorie<select name="categorie"><option value="auto" selected>Automatique, d'après le texte</option>
+        ${Object.entries(CATS).map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+      <label>Titre (facultatif)<input name="titre" placeholder="ex. : Historique de l'ancien propriétaire"></label>
+      <label>Date (facultatif)<input type="date" name="date"></label>
       <label>Lier à l'intervention<select name="evenement_id"><option value="">—</option>
         ${ev.map((e) => `<option value="${e.id}">${fr(e.date)} ${esc(e.titre)}</option>`).join("")}</select></label>
+      <label class="case"><input type="checkbox" name="chrono" checked> Factures : ajouter aussi l'intervention à la chronologie, avec ses lignes et ses pièces (vous vérifiez avant)</label>
+      <label class="case"><input type="checkbox" name="lire" checked> Lire le texte des documents</label>
+      <p class="meta" id="lecture" aria-live="polite"></p>
       <button class="btn plein">Enregistrer</button></form>`;
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
-      const fd = new FormData(e.target), bouton = e.target.querySelector("button");
+      const fd = new FormData(e.target), bouton = e.target.querySelector("button"), msg = $("#lecture");
+      const fichiers = fd.getAll("fichier").filter((x) => x && x.size);
+      if (!fichiers.length) return;
       bouton.disabled = true; bouton.textContent = "Enregistrement…";
-      await ajouterFichier(vid, fd.get("fichier"), { categorie: fd.get("categorie"), titre: fd.get("titre").trim(),
-        date: fd.get("date"), evenement_id: fd.get("evenement_id") });
-      location.hash = "v/" + vid;
+      let aValider = 0;
+      for (const [i, fi] of fichiers.entries()) {
+        const avant = fichiers.length > 1 ? `Document ${i + 1} sur ${fichiers.length} : lecture du texte` : "Lecture du texte";
+        msg.textContent = avant + "…";
+        const texte = fd.get("lire") ? await lireTexte(fi, pourcent(msg, avant)) : "";
+        const a = analyserTexte(texte);
+        const cat = fd.get("categorie") === "auto" ? (texte ? categorieDuTexte(texte, a) : "autre") : fd.get("categorie");
+        if (cat === "facture" && fd.get("chrono") && !fd.get("evenement_id")) {
+          const blob = fi.type === "application/pdf" ? fi : await compresser(fi);
+          await ecrire("aimporter", { id: nouvelId(), nom: fi.name, blob, texte, recu: Date.now(), lu_v: VERSION_APPLI,
+            champs: { ...preparer({ texte }), vehicule_id: vid, lu_ocr: !!texte } });
+          aValider++; continue;
+        }
+        const titreSaisi = fd.get("titre").trim();
+        const titre = titreSaisi ? titreSaisi + (fichiers.length > 1 ? ` (${i + 1})` : "")
+          : [CATS[cat], cat === "facture" ? a.garage : ""].filter(Boolean).join(" — ") + (a.date ? ` du ${fr(a.date)}` : "");
+        await ajouterFichier(vid, fi, { categorie: cat, titre, date: fd.get("date") || a.date || null, evenement_id: fd.get("evenement_id"), texte });
+      }
+      if (aValider) { await compterAValider(); location.hash = "valider"; } else location.hash = "v/" + vid;
     };
   }
 
@@ -800,8 +871,10 @@
     urlApercu = f ? URL.createObjectURL(f.blob) : null;
     const image = (d.type_mime || f?.blob.type || "").startsWith("image/");
     setTimeout(() => { const b = $("#relire"); if (b) b.onclick = async () => {
-      await ecrire("aimporter", { id: nouvelId(), nom: d.nom_origine || d.titre, blob: f.blob, texte: d.texte || "", remplace: d.id,
-        champs: { ...preparer({ texte: d.texte || "" }), vehicule_id: d.vehicule_id }, recu: Date.now(), lu_v: VERSION_APPLI });
+      b.disabled = true;
+      const texte = (await lireTexte(f.blob, pourcent(b))) || d.texte || "";
+      await ecrire("aimporter", { id: nouvelId(), nom: d.nom_origine || d.titre, blob: f.blob, texte, remplace: d.id,
+        champs: { ...preparer({ texte }), vehicule_id: d.vehicule_id, lu_ocr: !!texte }, recu: Date.now(), lu_v: VERSION_APPLI });
       await compterAValider(); location.hash = "valider";
     }; }, 0);
     vue.innerHTML = `<p class="meta">${esc(CATS[d.categorie] || "")} ${fr(d.date)} ${d.taille ? "· " + Math.ceil(d.taille / 1024) + " Ko" : ""}</p>
@@ -809,7 +882,8 @@
         : image ? `<img src="${urlApercu}" alt="${esc(d.titre)}">` : `<iframe src="${urlApercu}" title="${esc(d.titre)}"></iframe>`}</div>
       <div class="actions">${f ? `<a class="btn second" href="${urlApercu}" target="_blank" rel="noopener">Ouvrir en plein écran</a>
         <button class="btn" id="relire">Relire ce document</button>` : ""}
-      <button class="btn danger" id="sup">Supprimer</button></div>`;
+      <button class="btn danger" id="sup">Supprimer</button></div>
+      ${d.texte ? `<details><summary class="meta">Texte lu sur le document</summary><pre class="texte-lu" style="max-height:none">${esc(d.texte)}</pre></details>` : ""}`;
     $("#sup").onclick = async () => {
       await supprimerAvecAnnulation("documents", [did], "Document supprimé"); location.hash = "v/" + d.vehicule_id;
     };
@@ -820,7 +894,7 @@
     const t = q.toLocaleLowerCase("fr");
     const dans = (...x) => x.some((s) => s && String(s).toLocaleLowerCase("fr").includes(t));
     const ev = actifs("evenements").filter((e) => dans(e.titre, e.description, e.garage)).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-    const docs = actifs("documents").filter((d) => dans(d.titre, d.nom_origine));
+    const docs = actifs("documents").filter((d) => dans(d.titre, d.nom_origine, d.texte));
     const nomV = (id) => esc(etat.vehicules.get(id)?.nom || "");
     vue.innerHTML = `<h2>Interventions (${ev.length})</h2>
       ${ev.map((e) => `<a class="carte" href="#v/${e.vehicule_id}"><span class="date">${fr(e.date)}</span> · ${nomV(e.vehicule_id)}
@@ -1067,11 +1141,12 @@
     r.montant = montants.length ? Math.max(...montants) : null;
     const k = t.match(/(\d{1,3}(?:[ .\u202f]?\d{3})+|\d{4,6})\s*km\b/i) || t.match(/kilom[ée]trage\D{0,15}(\d[\d .\u202f]{2,8})/i);
     r.km = k ? lireNombre(k[1].replace(/[ .\u202f]/g, "")) : null;
-    r.garage = r.type_document === "carte_grise" ? "" : (lignes.find((l) => /[a-z]{3}/i.test(l) && !/factur|devis|date|page|tél|tel\b|siret|n°|certificat|r[ée]publique/i.test(l)) || "").slice(0, 60);
+    r.garage = r.type_document === "carte_grise" ? "" : (lignes.flatMap((l) => l.split(/\s{3,}/)).find((l) => /[a-z]{3}/i.test(l) && !/factur|devis|date|page|tél|tel\b|siret|n°|certificat|r[ée]publique/i.test(l)) || "").trim().slice(0, 60);
     const article = lignes.find((l) => /[a-zé]{3}.*\d+[,.]\d{2}/i.test(l) && !/total|ttc|tva|net|payer|montant|sous-total|remise|main[s]?\s*d.?\s*(?:œ|oe)uvre/i.test(l));
     // Rubrique « Travaux effectués » : le meilleur résumé de la facture
     const iTrav = lignes.findIndex((l) => /travaux\s+(?:effectu|r[ée]alis)|d[ée]tail\s+des\s+travaux|interventions?\s+r[ée]alis/i.test(l));
-    const travaux = iTrav < 0 ? [] : lignes.slice(iTrav + 1, iTrav + 9)
+    const finTrav = lignes.findIndex((l, i) => i > iTrav && /d[ée]signation|libell[ée]|r[ée]f[ée]rence\s|\d+[,.]\d{2}\s*€?\s*$/i.test(l));
+    const travaux = iTrav < 0 ? [] : lignes.slice(iTrav + 1, Math.min(iTrav + 9, finTrav < 0 ? Infinity : finTrav))
       .filter((l) => /[a-zà-ÿ]{3}/i.test(l))
       .filter((l, i, tab) => !/tva|siret|si[èe]ge|capital|soci[ée]t[ée]|internet|mail|r\.?c\.?s/i.test(l) && !tab.slice(0, i).some((x) => /tva\s+acquitt|siret/i.test(x)));
     const joli = (x) => { x = x.replace(/[.!\s]+$/, "").trim(); return x === x.toUpperCase() ? x.charAt(0) + x.slice(1).toLocaleLowerCase("fr") : x; };
@@ -1189,10 +1264,120 @@
     importerFichierRaccourci.doublons = doublons;
     return n;
   }
-  // Photo ou PDF choisi directement dans l'appli (sans raccourci : champs à remplir à la main)
-  async function importerFichierDirect(f) {
-    const blob = await compresser(f);
-    await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte: "", champs: preparer({ texte: "" }), recu: Date.now() });
+  // ---------- Lecture automatique du texte, dans l'iPhone, sans Internet ----------
+  // Tesseract.js (photos) et pdf.js (PDF) sont des fichiers de l'appli, à côté de app.js :
+  // rien n'est envoyé ailleurs, la politique de sécurité n'autorise que l'adresse de l'appli.
+  const OCR = new URL("./", location.href).href;
+  let ocrMoteur = null, ocrArret = null, ocrSuivi = null, pdfjs = null;
+  const chargerScript = (src) => new Promise((ok, ko) => {
+    const s = document.createElement("script"); s.src = src; s.onload = ok;
+    s.onerror = () => ko(new Error("module de lecture absent")); document.head.append(s);
+  });
+  function moteurOCR() {
+    clearTimeout(ocrArret);
+    if (!ocrMoteur) ocrMoteur = (async () => {
+      if (!window.Tesseract) await chargerScript(OCR + "tesseract.min.js");
+      const w = await Tesseract.createWorker("fra", 1, {
+        workerPath: OCR + "worker.min.js", corePath: OCR.slice(0, -1), langPath: OCR.slice(0, -1),
+        workerBlobURL: false, gzip: true, cacheMethod: "none",
+        logger: (m) => { if (ocrSuivi && m.status === "recognizing text") ocrSuivi(m.progress); },
+      });
+      await w.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1", user_defined_dpi: "300" });
+      return w;
+    })().catch((e) => { ocrMoteur = null; throw e; });
+    return ocrMoteur;
+  }
+  // Libère la mémoire une minute après la dernière lecture
+  function arreterOCRPlusTard() {
+    clearTimeout(ocrArret);
+    ocrArret = setTimeout(async () => { const p = ocrMoteur; ocrMoteur = null; if (p) (await p.catch(() => null))?.terminate(); }, 60000);
+  }
+  // Photo → image nette en niveaux de gris, à la bonne taille (l'orientation de l'iPhone est respectée)
+  function toile(source, angle = 0) {
+    const sw = source.width, sh = source.height;
+    const k = Math.min(3, 2600 / Math.max(sw, sh), Math.max(1, 1800 / Math.max(sw, sh)));
+    const w = Math.round(sw * k), h = Math.round(sh * k), droit = angle % 180 === 0;
+    const c = document.createElement("canvas"); c.width = droit ? w : h; c.height = droit ? h : w;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.translate(c.width / 2, c.height / 2); g.rotate(angle * Math.PI / 180);
+    g.filter = "grayscale(1) contrast(1.25)"; g.drawImage(source, -w / 2, -h / 2, w, h);
+    return c;
+  }
+  // Retire les traits des tableaux lus comme « | » ou « [ », et les lignes de bruit
+  const nettoyerOCR = (t) => String(t || "").split("\n")
+    .map((l) => l.replace(/^[\s|\[\]{}_—–]+/, "").replace(/[\s|\[\]{}_—–]+$/, "").replace(/\s+[|\[\]]\s+/g, "   ").replace(/\s\|(?=\S)|(?<=\S)\|\s/g, "   "))
+    .filter((l) => /[A-Za-zÀ-ÿ0-9]{2}/.test(l)).join("\n");
+  async function lireImage(source) {
+    const w = await moteurOCR();
+    const essai = async (a) => { const { data } = await w.recognize(toile(source, a)); return { texte: nettoyerOCR(data.text), conf: data.confidence || 0 }; };
+    let r = await essai(0);
+    // Photo prise de travers (texte couché) : on tente les deux autres sens et on garde le meilleur
+    if (r.conf < 45 || r.texte.replace(/\s/g, "").length < 40)
+      for (const a of [90, 270, 180]) { const r2 = await essai(a); if (r2.conf > r.conf + 10) r = r2; if (r.conf >= 60) break; }
+    return r.texte;
+  }
+  // PDF : texte intégré (factures envoyées par mail), sinon lecture de l'image de chaque page (PDF scanné)
+  function lignesPDF(items) {
+    const mots = items.filter((x) => x.str && x.str.trim()).map((x) => ({ s: x.str, x: x.transform[4], y: x.transform[5],
+      w: x.width, h: Math.abs(x.transform[3]) || 10 }));
+    mots.sort((a, b) => b.y - a.y || a.x - b.x);
+    const lignes = [];
+    for (const m of mots) {
+      const l = lignes.find((l) => Math.abs(l.y - m.y) < Math.min(l.h, m.h) * 0.5);
+      if (l) l.mots.push(m); else lignes.push({ y: m.y, h: m.h, mots: [m] });
+    }
+    return lignes.sort((a, b) => b.y - a.y).map((l) => {
+      l.mots.sort((a, b) => a.x - b.x);
+      let t = "", fin = null;
+      for (const m of l.mots) { if (fin != null) { const e = m.x - fin; t += e > m.h * 1.2 ? "   " : e > m.h * 0.1 ? " " : ""; } t += m.s; fin = m.x + m.w; }
+      return t.trim();
+    }).join("\n");
+  }
+  async function lirePDF(blob, suivi) {
+    if (!pdfjs) { pdfjs = await import(OCR + "pdf.min.js"); pdfjs.GlobalWorkerOptions.workerSrc = OCR + "pdf.worker.min.js"; }
+    const tache = pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false,
+      useSystemFonts: true, wasmUrl: OCR });
+    const doc = await tache.promise;
+    const n = Math.min(doc.numPages, 8), pages = [];
+    try {
+      for (let p = 1; p <= n; p++) {
+        const page = await doc.getPage(p);
+        let t = lignesPDF((await page.getTextContent()).items);
+        if (t.replace(/\s/g, "").length < 40) {
+          const v1 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.min(4, 2400 / Math.max(v1.width, v1.height)) });
+          const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+          const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+          await page.render({ canvas: c, canvasContext: g, viewport: vp }).promise;
+          ocrSuivi = suivi && ((x) => suivi((p - 1 + x) / n));
+          t = await lireImage(c);
+        }
+        pages.push(t); if (suivi) suivi(p / n);
+      }
+    } finally { await tache.destroy(); }
+    return pages.join("\n");
+  }
+  // Point d'entrée : renvoie le texte lu (chaîne vide si rien n'a pu être lu)
+  async function lireTexte(fichier, suivi) {
+    if (!fichier || !fichier.size) return "";
+    try {
+      if (fichier.type === "application/pdf" || /\.pdf$/i.test(fichier.name || "")) return (await lirePDF(fichier, suivi)).trim();
+      if (!String(fichier.type || "image/").startsWith("image/")) return "";
+      const img = await createImageBitmap(fichier);
+      ocrSuivi = suivi;
+      try { return (await lireImage(img)).trim(); } finally { img.close && img.close(); }
+    } catch (e) { console.warn("Lecture impossible", e); lireTexte.erreur = e.message; return ""; }
+    finally { ocrSuivi = null; arreterOCRPlusTard(); }
+  }
+  const pourcent = (el, avant = "Lecture du texte") => (p) => { if (el) el.textContent = `${avant}… ${Math.round(p * 100)} %`; };
+
+  // Photo ou PDF choisi directement dans l'appli : le texte est lu ici, puis analysé comme le reste
+  async function importerFichierDirect(f, suivi, vid) {
+    const texte = await lireTexte(f, suivi);
+    const blob = f.type === "application/pdf" ? f : await compresser(f);
+    const champs = preparer({ texte });
+    if (vid) champs.vehicule_id = vid;
+    await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte, champs: { ...champs, lu_ocr: !!texte }, recu: Date.now(), lu_v: VERSION_APPLI });
+    return !!texte;
   }
 
   // Dossier « Garage-Scan » rempli par le raccourci : chaque photo arrive avec un .txt du même nom
@@ -1206,8 +1391,9 @@
     }
     const vus = new Set((await lire("meta", "documentsVus")) || []);
     let n = 0, sansTexte = 0, doublons = 0;
-    for (const f of images) {
-      const texte = (textes.get(base(f.name)) || "").trim();
+    for (const [i, f] of images.entries()) {
+      let texte = (textes.get(base(f.name)) || "").trim();
+      if (!texte && !vus.has(`fichier:${f.name}:${f.size}`)) texte = await lireTexte(f, importerDossierScan.suivi && ((p) => importerDossierScan.suivi(i, images.length, p)));
       const e = (texte && empreinte(texte, "")) || `fichier:${f.name}:${f.size}`;
       if (vus.has(e)) { doublons++; continue; }
       vus.add(e);
@@ -1231,15 +1417,32 @@
       Astuce : importez la <b>carte grise</b> d'une nouvelle voiture, sa fiche se remplit toute seule.</div>
       <label class="btn plein" style="position:relative">Choisir le fichier du raccourci
         <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label></details>
-      <h2>Sans raccourci</h2>
-      <p class="meta">Choisissez des photos ou des PDF : ils seront joints, mais vous remplirez les champs vous-même.</p>
-      <label class="btn second plein" style="position:relative">Choisir des photos ou PDF
+      <h2>Directement dans l'appli</h2>
+      <p class="meta">Choisissez des photos ou des PDF : l'appli lit leur texte toute seule, dans l'iPhone et sans Internet,
+      puis remplit les champs (date, garage, montant, kilométrage, lignes de la facture, pièces). Comptez 5 à 20 secondes par page.</p>
+      <label class="btn plein" style="position:relative">Choisir des photos ou PDF
         <input type="file" id="fDirect" multiple accept="image/*,application/pdf" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <p id="msg" class="meta" aria-live="polite"></p>
       <details><summary class="meta">L'appli ignore un document déjà importé ?</summary>
         <p class="meta">Elle retient les documents déjà vus pour ne pas les proposer deux fois. Pour tout relire au prochain import :</p>
         <button type="button" class="btn second petit" id="oublierVus">Relire les documents déjà importés</button></details>
+      <details><summary class="meta">Rendre cherchables les documents déjà enregistrés</summary>
+        <p class="meta">L'appli lit le texte des documents enregistrés avant cette version (factures, historiques, cartes grises…).
+        Vous pourrez ensuite les retrouver avec la recherche de l'accueil (un nom de garage, une pièce, un ancien propriétaire…). Rien n'est modifié d'autre.</p>
+        <button type="button" class="btn second petit" id="lireAnciens">Lire les documents sans texte</button></details>
       ${nbAValider ? `<div class="actions"><a class="btn plein" href="#valider">Valider les ${nbAValider} document${nbAValider > 1 ? "s" : ""} en attente</a></div>` : ""}`;
+    $("#lireAnciens").onclick = async (e) => {
+      const b = e.target, docs = actifs("documents").filter((d) => !d.texte && d.categorie !== "photo");
+      if (!docs.length) { $("#msg").textContent = "Tous les documents ont déjà leur texte."; return; }
+      b.disabled = true; let n = 0;
+      for (const [i, d] of docs.entries()) {
+        const f = await lire("fichiers", d.id); if (!f) continue;
+        const t = await lireTexte(f.blob, pourcent($("#msg"), `Document ${i + 1} sur ${docs.length}`));
+        if (t) { await sauver("documents", { ...etat.documents.get(d.id), texte: t }); n++; }
+      }
+      $("#msg").textContent = `${n} document${n > 1 ? "s" : ""} lu${n > 1 ? "s" : ""} : ${n > 1 ? "ils sont" : "il est"} maintenant cherchable${n > 1 ? "s" : ""} depuis l'accueil.`;
+      b.disabled = false;
+    };
     $("#oublierVus").onclick = async () => { await ecrire("meta", [], "documentsVus"); $("#msg").textContent = "C'est fait : choisissez de nouveau le fichier du raccourci."; };
     $("#fJson").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
@@ -1254,6 +1457,7 @@
     $("#fScan").onchange = async (e) => {
       const fs = [...e.target.files]; if (!fs.length) return;
       $("#msg").textContent = "Lecture du dossier…";
+      importerDossierScan.suivi = (i, n, p) => { $("#msg").textContent = `Lecture du texte, photo ${i + 1} sur ${n}… ${Math.round(p * 100)} %`; };
       try {
         const r = await importerDossierScan(fs);
         await compterAValider();
@@ -1263,9 +1467,16 @@
     };
     $("#fDirect").onchange = async (e) => {
       const fs = [...e.target.files]; if (!fs.length) return;
-      $("#msg").textContent = "Préparation…";
-      for (const f of fs) await importerFichierDirect(f);
-      await compterAValider(); location.hash = "valider";
+      e.target.disabled = true;
+      let lus = 0;
+      for (const [i, f] of fs.entries()) {
+        const avant = `Document ${i + 1} sur ${fs.length} : lecture du texte`;
+        $("#msg").textContent = avant + "…";
+        if (await importerFichierDirect(f, pourcent($("#msg"), avant))) lus++;
+      }
+      await compterAValider();
+      if (!lus && lireTexte.erreur) alert("La lecture automatique n'a pas fonctionné (" + lireTexte.erreur + "). Vous pourrez coller le texte ou remplir les champs.");
+      location.hash = "valider";
     };
   }
 
@@ -1347,7 +1558,9 @@
     urlsValider.splice(0).forEach((u) => URL.revokeObjectURL(u));
     const liste = (await req(magasin("aimporter").getAll())).sort((a, b) => a.recu - b.recu);
     for (const x of liste) if (x.texte && x.lu_v !== VERSION_APPLI) {
-      x.champs = preparer({ texte: x.texte }); x.lu_v = VERSION_APPLI; await ecrire("aimporter", x);
+      const vid = x.champs && x.champs.vehicule_id, ocr = x.champs && x.champs.lu_ocr;
+      x.champs = { ...preparer({ texte: x.texte }), lu_ocr: ocr }; if (!x.champs.vehicule_id && vid) x.champs.vehicule_id = vid;
+      x.lu_v = VERSION_APPLI; await ecrire("aimporter", x);
     }
     if (location.hash !== "#valider") return;
     if (!liste.length) {
@@ -1378,7 +1591,7 @@
         const avecEvt = !["carte_grise", "assurance", "autre"].includes(c.type_document);
         return `<form class="carte facture" data-id="${x.id}">
           <div class="apercu-facture">${image ? `<img src="${url}" alt="Document ${esc(x.nom)}">` : `<div class="pdf">${x.blob ? "PDF" : "—"}<br><span class="meta">${esc(x.nom)}</span></div>`}</div>
-          <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}${(x.pages || []).length ? ` · ${x.pages.length + 1} pages` : ""}</p>
+          <p class="meta">${c.lu_par_ia ? "✓ Lu par Apple Intelligence" : c.lu_ocr ? "Lu par l'appli (à vérifier)" : x.texte ? "Lu automatiquement (à vérifier)" : "À remplir"}${c.resultat_ct ? ` · CT ${c.resultat_ct}` : ""}${(x.pages || []).length ? ` · ${x.pages.length + 1} pages` : ""}</p>
           ${dbl ? `<div class="avert">Déjà enregistrée ? Une intervention du ${fr(dbl.date)} à ${euros(dbl.cout)} existe déjà (${esc(etat.vehicules.get(dbl.vehicule_id)?.nom || "")} : ${esc(dbl.titre)}).</div>` : ""}
           ${i > 0 ? `<button type="button" class="btn second petit" data-page>C'est une page de la facture précédente</button>` : ""}
           <div class="deux"><label>Document<select name="type_document">${Object.entries(TYPES_DOC).map(([k, l]) => `<option value="${k}" ${k === c.type_document ? "selected" : ""}>${l}</option>`).join("")}</select></label>
@@ -1395,6 +1608,7 @@
             <label>Kilométrage<input name="km" type="number" inputmode="numeric" value="${c.km ?? ""}"></label></div>
             <label>Garage<input name="garage" value="${esc(c.garage)}"></label></fieldset>
           <fieldset><legend class="meta">Informations du véhicule trouvées</legend><div class="zone-fiche">${lignesFiche(c, c.vehicule_id)}</div></fieldset>
+          ${!x.texte && x.blob ? `<button type="button" class="btn second" data-lire>Lire le texte automatiquement</button>` : ""}
           ${!x.texte ? `<div class="avert"><b>Aucun texte lu sur ce document.</b> Sur l'iPhone : ouvrez la photo dans Photos, touchez l'icône Texte en direct
             (en bas à droite), « Tout sélectionner », « Copier ». Revenez ici et collez :</div>` : ""}
           <details ${x.texte ? "" : "open"}><summary class="meta">${x.texte ? "Relire avec un autre texte" : "Coller le texte de la facture"}</summary>
@@ -1426,6 +1640,16 @@
       f.querySelector("[data-relire]").onclick = async () => {
         const t = f.querySelector(".coller").value.trim(); if (!t) return;
         x.texte = t; x.champs = preparer({ texte: t }); x.lu_v = VERSION_APPLI;
+        await ecrire("aimporter", x); ecranValider();
+      };
+      const bl = f.querySelector("[data-lire]");
+      if (bl) bl.onclick = async () => {
+        bl.disabled = true;
+        const t = await lireTexte(x.blob, pourcent(bl));
+        if (!t) { bl.textContent = "Aucun texte trouvé : collez-le ci-dessous"; return; }
+        const vid = x.champs.vehicule_id;
+        x.texte = t; x.champs = { ...preparer({ texte: t }), lu_ocr: true }; x.lu_v = VERSION_APPLI;
+        if (!x.champs.vehicule_id && vid) x.champs.vehicule_id = vid;
         await ecrire("aimporter", x); ecranValider();
       };
       const bp = f.querySelector("[data-page]");
@@ -1627,6 +1851,8 @@
     const deja = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register("sw.js").then((reg) => {
       reg.update().catch(() => {});
+      // Met le module de lecture du texte en mémoire pour qu'il marche hors ligne (une seule fois)
+      navigator.serviceWorker.ready.then((r) => r.active && r.active.postMessage("precharger-ocr")).catch(() => {});
       // Vérifie aussi à chaque retour dans l'appli
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
       reg.addEventListener("updatefound", () => {

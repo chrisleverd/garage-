@@ -65,14 +65,10 @@ vos données ne sont jamais sur le serveur.
    - nom : `garage` ;
    - cochez **Public** ;
    - validez avec **Create repository**.
-4. Dans le dépôt, touchez **uploading an existing file**. Sélectionnez les
-   6 fichiers du dossier décompressé :
-   - `index.html`
-   - `app.js`
-   - `sw.js`
-   - `manifest.json`
-   - `icone-180.png`
-   - `icone-512.png`
+4. Dans le dépôt, touchez **uploading an existing file**. Sélectionnez
+   **tous les fichiers** du dossier décompressé (Sélectionner → Tout
+   sélectionner), y compris ceux du module de lecture (`tesseract…`,
+   `fra.traineddata.gz`, `pdf…`, `…wasm`).
 
    Puis touchez **Commit changes**.
 5. Allez dans **Settings → Pages**. Sous « Branch », choisissez **main**, puis
@@ -155,3 +151,21 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 
 ## Version 14
 - Les mises à jour s'installent toutes seules à l'ouverture de l'appli. Le bandeau, s'il apparaît pendant une saisie, est centré et cliquable.
+
+## Version 15
+- **Lecture automatique du texte dans l'appli**, sans Internet ni raccourci : choisissez une photo ou un PDF de facture
+  (Importer, + Intervention ou + Document), l'appli lit le texte toute seule et remplit la date, le garage, le montant TTC,
+  le kilométrage, le titre, les travaux, les lignes de la facture et les pièces à ranger. Vous vérifiez, puis vous validez.
+  - Photos : Tesseract.js et le français, intégrés à l'appli. Une photo prise de travers est retournée automatiquement.
+  - PDF reçus par mail : texte du PDF lu directement. PDF scannés : chaque page est lue comme une photo.
+- **Documents liés à chaque voiture** (+ Document sur la fiche) : anciennes factures, historique, ancien propriétaire,
+  expertise, FFVE, revue technique… Plusieurs fichiers à la fois. La catégorie, la date et le titre sont proposés
+  d'après le texte. Les anciennes factures peuvent aussi rejoindre la chronologie, avec leurs pièces.
+- **Recherche dans le texte des documents** depuis l'accueil (un garage, une pièce, un ancien propriétaire…).
+  « Importer → Rendre cherchables les documents déjà enregistrés » lit ceux enregistrés avant cette version.
+- Le texte lu est visible sur chaque document. Bouton « Lire le texte automatiquement » sur un document en attente.
+- Sécurité : l'appli peut lire ses propres fichiers (`connect-src 'self'`), et toujours rien sur Internet.
+  `'wasm-unsafe-eval'` permet au module de lecture de fonctionner ; il n'ouvre aucun accès au réseau.
+- Le module de lecture (environ 14 Mo) est gardé dans l'iPhone dès la première ouverture avec réseau, puis il marche en mode avion.
+  Il n'est pas retéléchargé aux prochaines mises à jour de l'appli.
+- Logiciels libres inclus : Tesseract.js 7 et pdf.js 5 (licence Apache 2.0, voir les fichiers LICENCE).
