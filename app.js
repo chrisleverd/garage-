@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "11";
-  const DATE_VERSION = "06/12/2026 (v11)";
+  const VERSION_APPLI = "8";
+  const DATE_VERSION = "06/12/2026 (v8)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -780,16 +780,10 @@
     if (urlApercu) URL.revokeObjectURL(urlApercu);
     urlApercu = f ? URL.createObjectURL(f.blob) : null;
     const image = (d.type_mime || f?.blob.type || "").startsWith("image/");
-    setTimeout(() => { const b = $("#relire"); if (b) b.onclick = async () => {
-      await ecrire("aimporter", { id: nouvelId(), nom: d.nom_origine || d.titre, blob: f.blob, texte: d.texte || "", remplace: d.id,
-        champs: { ...preparer({ texte: d.texte || "" }), vehicule_id: d.vehicule_id }, recu: Date.now(), lu_v: VERSION_APPLI });
-      await compterAValider(); location.hash = "valider";
-    }; }, 0);
     vue.innerHTML = `<p class="meta">${esc(CATS[d.categorie] || "")} ${fr(d.date)} ${d.taille ? "· " + Math.ceil(d.taille / 1024) + " Ko" : ""}</p>
       <div class="apercu">${!f ? `<p class="vide">Fichier absent de ce téléphone (restaurez une sauvegarde qui le contient).</p>`
         : image ? `<img src="${urlApercu}" alt="${esc(d.titre)}">` : `<iframe src="${urlApercu}" title="${esc(d.titre)}"></iframe>`}</div>
-      <div class="actions">${f ? `<a class="btn second" href="${urlApercu}" target="_blank" rel="noopener">Ouvrir en plein écran</a>
-        <button class="btn" id="relire">Relire ce document</button>` : ""}
+      <div class="actions">${f ? `<a class="btn second" href="${urlApercu}" target="_blank" rel="noopener">Ouvrir en plein écran</a>` : ""}
       <button class="btn danger" id="sup">Supprimer</button></div>`;
     $("#sup").onclick = async () => {
       await supprimerAvecAnnulation("documents", [did], "Document supprimé"); location.hash = "v/" + d.vehicule_id;
@@ -909,12 +903,6 @@
     return Number.isFinite(v) ? v : null;
   }
   const normImmat = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  // Même plaque, en tolérant un chiffre en trop tapé par le garage (CP-229-QP et CP9229QP)
-  function memePlaque(a, b) {
-    a = normImmat(a); b = normImmat(b); if (!a || !b) return false; if (a === b) return true;
-    const ma = a.match(/^([A-Z]{2})(\d{3,4})([A-Z]{2})$/), mb = b.match(/^([A-Z]{2})(\d{3,4})([A-Z]{2})$/);
-    return !!(ma && mb && ma[1] === mb[1] && ma[3] === mb[3] && (ma[2].includes(mb[2]) || mb[2].includes(ma[2])));
-  }
   const TYPES_IA = { entretien: "entretien", reparation: "reparation", réparation: "reparation", restauration: "restauration",
     controle_technique: "controle_technique", "contrôle technique": "controle_technique", "controle technique": "controle_technique",
     achat: "achat", expertise: "expertise", pieces: "reparation", pièces: "reparation", autre: "autre" };
@@ -995,11 +983,6 @@
     const SIGLES = /^(TVA|TTC|HT|EUR|DU|LE|LA|DE|DES|ET|EN|AU|NO|REF|FAC|CB|SA|SAS|SARL|RCS|TEL|FAX|KM|CV|N|PU|QTE)$/;
     const siv = T.match(/\b(?!WW)([A-HJ-NP-TV-Z]{2})[\s-]?(\d{3})[\s-]?([A-HJ-NP-TV-Z]{2})\b/);
     let im = siv && !SIGLES.test(siv[1]) && !SIGLES.test(siv[3]) ? siv.slice(1) : null;
-    if (!im) {
-      // Plaque écrite à côté de « Immatriculation », même avec une faute de frappe du garage (ex. CP9229-QP)
-      const lib = T.match(/(?:IMMAT\w*|PLAQUE)\s*[:\-]?\s*([A-Z]{2})[\s-]?(\d{3,4})[\s-]?([A-Z]{2})\b/);
-      if (lib) im = lib.slice(1);
-    }
     if (!im) {
       const ctx = T.match(/(?:IMMAT\w*|PLAQUE|\bA\.)\s*[:\-]?\s*(\d{1,4})[\s-]?([A-Z]{2,3})[\s-]?(\d{2}|2A|2B)\b/);
       if (ctx && !SIGLES.test(ctx[2])) im = ctx.slice(1);
@@ -1088,7 +1071,7 @@
     }
     // 2. Immatriculation
     const im = normImmat(champs.immatriculation);
-    if (im) { const v = vs.find((x) => x.immatriculation && memePlaque(x.immatriculation, im)); if (v) return v.id; }
+    if (im) { const v = vs.find((x) => x.immatriculation && normImmat(x.immatriculation) === im); if (v) return v.id; }
     for (const v of vs) if (v.immatriculation && normImmat(v.immatriculation).length >= 6 && brut.includes(normImmat(v.immatriculation))) return v.id;
     // 3. Marque et modèle cités
     const T = (String(texte || "") + " " + [champs.vehicule, champs.marque, champs.modele].join(" ")).toUpperCase();
@@ -1162,7 +1145,7 @@
       if (e) vus.add(e);
       const type = el.type || (String(el.nom || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg");
       const blob = el.data ? deBase64(String(el.data).replace(/\s/g, ""), type) : null;
-      await ecrire("aimporter", { id: nouvelId(), nom: el.nom || "facture", blob, texte: el.texte || "", champs: preparer(el), recu: Date.now(), lu_v: VERSION_APPLI });
+      await ecrire("aimporter", { id: nouvelId(), nom: el.nom || "facture", blob, texte: el.texte || "", champs: preparer(el), recu: Date.now() });
       n++;
     }
     await ecrire("meta", [...vus], "documentsVus");
@@ -1176,52 +1159,20 @@
     await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte: "", champs: preparer({ texte: "" }), recu: Date.now() });
   }
 
-  // Dossier « Garage-Scan » rempli par le raccourci : chaque photo arrive avec un .txt du même nom
-  // qui contient le texte lu par l'iPhone. On les rapproche par le nom.
-  async function importerDossierScan(fichiers) {
-    const base = (n) => String(n).toLowerCase().replace(/\.[a-z0-9]+$/, "").trim();
-    const textes = new Map(), images = [];
-    for (const f of fichiers) {
-      if (/\.txt$/i.test(f.name) || f.type === "text/plain") textes.set(base(f.name), await f.text());
-      else images.push(f);
-    }
-    const vus = new Set((await lire("meta", "documentsVus")) || []);
-    let n = 0, sansTexte = 0, doublons = 0;
-    for (const f of images) {
-      const texte = (textes.get(base(f.name)) || "").trim();
-      const e = (texte && empreinte(texte, "")) || `fichier:${f.name}:${f.size}`;
-      if (vus.has(e)) { doublons++; continue; }
-      vus.add(e);
-      const blob = f.type === "application/pdf" ? f : await compresser(f);
-      await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte, champs: preparer({ texte }), recu: Date.now(), lu_v: VERSION_APPLI });
-      n++; if (!texte) sansTexte++;
-    }
-    await ecrire("meta", [...vus], "documentsVus");
-    return { n, sansTexte, doublons };
-  }
-
   function ecranImporter() {
     entete("Importer des documents", "#");
-    vue.innerHTML = `<div class="bandeau"><b>Avec le raccourci « Scanner Garage »</b> : il range dans le dossier <b>Garage-Scan</b>
-      (iCloud Drive) chaque photo trouvée et son texte. Touchez le bouton, ouvrez Garage-Scan, touchez <b>Sélectionner</b>, <b>Tout sélectionner</b>, puis <b>Ouvrir</b>.</div>
-      <label class="btn plein" style="position:relative">Choisir le contenu du dossier Garage-Scan
-        <input type="file" id="fScan" multiple accept="image/*,application/pdf,.txt,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
-      <details><summary class="meta">Ancien raccourci « Factures Garage » (fichier .json)</summary><div class="bandeau"><b>Avec le raccourci « Factures Garage »</b> (recommandé) : lancez-le depuis l'app Raccourcis
+    vue.innerHTML = `<div class="bandeau"><b>Avec le raccourci « Factures Garage »</b> (recommandé) : lancez-le depuis l'app Raccourcis
       pour vos photos, ou depuis <b>Partager</b> sur une pièce jointe de mail. Factures, cartes grises, contrôles techniques,
       attestations d'assurance : il les lit dans l'iPhone et enregistre le fichier <b>factures-garage.json</b>. Choisissez ce fichier ci-dessous.
       Astuce : importez la <b>carte grise</b> d'une nouvelle voiture, sa fiche se remplit toute seule.</div>
       <label class="btn plein" style="position:relative">Choisir le fichier du raccourci
-        <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label></details>
+        <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <h2>Sans raccourci</h2>
       <p class="meta">Choisissez des photos ou des PDF : ils seront joints, mais vous remplirez les champs vous-même.</p>
       <label class="btn second plein" style="position:relative">Choisir des photos ou PDF
         <input type="file" id="fDirect" multiple accept="image/*,application/pdf" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
       <p id="msg" class="meta" aria-live="polite"></p>
-      <details><summary class="meta">L'appli ignore un document déjà importé ?</summary>
-        <p class="meta">Elle retient les documents déjà vus pour ne pas les proposer deux fois. Pour tout relire au prochain import :</p>
-        <button type="button" class="btn second petit" id="oublierVus">Relire les documents déjà importés</button></details>
       ${nbAValider ? `<div class="actions"><a class="btn plein" href="#valider">Valider les ${nbAValider} document${nbAValider > 1 ? "s" : ""} en attente</a></div>` : ""}`;
-    $("#oublierVus").onclick = async () => { await ecrire("meta", [], "documentsVus"); $("#msg").textContent = "C'est fait : choisissez de nouveau le fichier du raccourci."; };
     $("#fJson").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
       $("#msg").textContent = "Lecture du fichier…";
@@ -1231,16 +1182,6 @@
         if (n) location.hash = "valider";
       }
       catch (err) { $("#msg").textContent = "Ce fichier n'a pas pu être lu : " + err.message; }
-    };
-    $("#fScan").onchange = async (e) => {
-      const fs = [...e.target.files]; if (!fs.length) return;
-      $("#msg").textContent = "Lecture du dossier…";
-      try {
-        const r = await importerDossierScan(fs);
-        await compterAValider();
-        if (r.n) location.hash = "valider";
-        else $("#msg").textContent = r.doublons ? `Rien de nouveau : ${r.doublons} document${r.doublons > 1 ? "s" : ""} déjà importé${r.doublons > 1 ? "s" : ""}.` : "Aucune photo dans la sélection.";
-      } catch (err) { $("#msg").textContent = "Impossible de lire le dossier : " + err.message; }
     };
     $("#fDirect").onchange = async (e) => {
       const fs = [...e.target.files]; if (!fs.length) return;
@@ -1327,9 +1268,6 @@
     entete("Documents à valider", "#");
     urlsValider.splice(0).forEach((u) => URL.revokeObjectURL(u));
     const liste = (await req(magasin("aimporter").getAll())).sort((a, b) => a.recu - b.recu);
-    for (const x of liste) if (x.texte && x.lu_v !== VERSION_APPLI) {
-      x.champs = preparer({ texte: x.texte }); x.lu_v = VERSION_APPLI; await ecrire("aimporter", x);
-    }
     if (location.hash !== "#valider") return;
     if (!liste.length) {
       vue.innerHTML = `<p class="vide">Aucun document en attente.</p><div class="actions"><a class="btn plein" href="#importer">Importer des documents</a></div>`;
@@ -1376,11 +1314,6 @@
             <label>Kilométrage<input name="km" type="number" inputmode="numeric" value="${c.km ?? ""}"></label></div>
             <label>Garage<input name="garage" value="${esc(c.garage)}"></label></fieldset>
           <fieldset><legend class="meta">Informations du véhicule trouvées</legend><div class="zone-fiche">${lignesFiche(c, c.vehicule_id)}</div></fieldset>
-          ${!x.texte ? `<div class="avert"><b>Aucun texte lu sur ce document.</b> Sur l'iPhone : ouvrez la photo dans Photos, touchez l'icône Texte en direct
-            (en bas à droite), « Tout sélectionner », « Copier ». Revenez ici et collez :</div>` : ""}
-          <details ${x.texte ? "" : "open"}><summary class="meta">${x.texte ? "Relire avec un autre texte" : "Coller le texte de la facture"}</summary>
-            <textarea class="coller" rows="4" placeholder="Collez ici le texte de la facture"></textarea>
-            <button type="button" class="btn second petit" data-relire>Lire ce texte</button></details>
           ${x.texte ? `<details><summary class="meta">Texte lu sur le document</summary><pre class="texte-lu">${esc(x.texte.slice(0, 3000))}</pre></details>` : ""}
           <div class="deux"><button class="btn">Valider</button><button type="button" class="btn danger" data-ignorer>Ignorer</button></div>
         </form>`; }).join("")}</div>`;
@@ -1404,11 +1337,6 @@
     vue.querySelectorAll("form.facture").forEach((f) => {
       const x = liste.find((y) => y.id === f.dataset.id);
       f.querySelector("[name=vehicule_id]").onchange = (e) => { f.querySelector(".zone-fiche").innerHTML = lignesFiche(x.champs, e.target.value); };
-      f.querySelector("[data-relire]").onclick = async () => {
-        const t = f.querySelector(".coller").value.trim(); if (!t) return;
-        x.texte = t; x.champs = preparer({ texte: t }); x.lu_v = VERSION_APPLI;
-        await ecrire("aimporter", x); ecranValider();
-      };
       const bp = f.querySelector("[data-page]");
       if (bp) bp.onclick = async () => {
         const prec = liste[liste.indexOf(x) - 1];
@@ -1464,7 +1392,7 @@
           const cat = { facture: "facture", controle_technique: "ct", carte_grise: "carte_grise", assurance: "assurance" }[td] || "autre";
           const d = { id: nouvelId(), vehicule_id: vid, evenement_id: evt ? evt.id : null, categorie: cat,
             titre: evt ? `${TYPES_DOC[td]} — ${evt.titre}` : TYPES_DOC[td], date: evt ? evt.date : (x.champs.date || null),
-            nom_origine: x.nom, type_mime: x.blob.type || null, taille: x.blob.size, texte: x.texte || null };
+            nom_origine: x.nom, type_mime: x.blob.type || null, taille: x.blob.size };
           await ecrire("fichiers", { blob: x.blob }, d.id);
           await sauver("documents", d);
           for (const [n, page] of (x.pages || []).entries()) {
@@ -1481,13 +1409,6 @@
           if (!p) { const d = new Date(jour(evt.date)); d.setFullYear(d.getFullYear() + (v.carte_grise_collection ? 5 : 2));
             p = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
           if (!v.ct_prochain || v.ct_prochain < p) await sauver("vehicules", { ...v, ct_prochain: p });
-        }
-        if (x.remplace) {
-          const ancien = etat.documents.get(x.remplace);
-          if (ancien && !ancien.supprime) {
-            if (ancien.evenement_id && etat.evenements.has(ancien.evenement_id)) await supprimer("evenements", ancien.evenement_id);
-            if (etat.documents.get(x.remplace) && !etat.documents.get(x.remplace).supprime) await supprimer("documents", x.remplace);
-          }
         }
         await effacer("aimporter", x.id); await compterAValider(); ecranValider();
       };
