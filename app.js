@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "10";
-  const DATE_VERSION = "06/12/2026 (v10)";
+  const VERSION_APPLI = "11";
+  const DATE_VERSION = "06/12/2026 (v11)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -1176,14 +1176,42 @@
     await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte: "", champs: preparer({ texte: "" }), recu: Date.now() });
   }
 
+  // Dossier « Garage-Scan » rempli par le raccourci : chaque photo arrive avec un .txt du même nom
+  // qui contient le texte lu par l'iPhone. On les rapproche par le nom.
+  async function importerDossierScan(fichiers) {
+    const base = (n) => String(n).toLowerCase().replace(/\.[a-z0-9]+$/, "").trim();
+    const textes = new Map(), images = [];
+    for (const f of fichiers) {
+      if (/\.txt$/i.test(f.name) || f.type === "text/plain") textes.set(base(f.name), await f.text());
+      else images.push(f);
+    }
+    const vus = new Set((await lire("meta", "documentsVus")) || []);
+    let n = 0, sansTexte = 0, doublons = 0;
+    for (const f of images) {
+      const texte = (textes.get(base(f.name)) || "").trim();
+      const e = (texte && empreinte(texte, "")) || `fichier:${f.name}:${f.size}`;
+      if (vus.has(e)) { doublons++; continue; }
+      vus.add(e);
+      const blob = f.type === "application/pdf" ? f : await compresser(f);
+      await ecrire("aimporter", { id: nouvelId(), nom: f.name, blob, texte, champs: preparer({ texte }), recu: Date.now(), lu_v: VERSION_APPLI });
+      n++; if (!texte) sansTexte++;
+    }
+    await ecrire("meta", [...vus], "documentsVus");
+    return { n, sansTexte, doublons };
+  }
+
   function ecranImporter() {
     entete("Importer des documents", "#");
-    vue.innerHTML = `<div class="bandeau"><b>Avec le raccourci « Factures Garage »</b> (recommandé) : lancez-le depuis l'app Raccourcis
+    vue.innerHTML = `<div class="bandeau"><b>Avec le raccourci « Scanner Garage »</b> : il range dans le dossier <b>Garage-Scan</b>
+      (iCloud Drive) chaque photo trouvée et son texte. Touchez le bouton, ouvrez Garage-Scan, touchez <b>Sélectionner</b>, <b>Tout sélectionner</b>, puis <b>Ouvrir</b>.</div>
+      <label class="btn plein" style="position:relative">Choisir le contenu du dossier Garage-Scan
+        <input type="file" id="fScan" multiple accept="image/*,application/pdf,.txt,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
+      <details><summary class="meta">Ancien raccourci « Factures Garage » (fichier .json)</summary><div class="bandeau"><b>Avec le raccourci « Factures Garage »</b> (recommandé) : lancez-le depuis l'app Raccourcis
       pour vos photos, ou depuis <b>Partager</b> sur une pièce jointe de mail. Factures, cartes grises, contrôles techniques,
       attestations d'assurance : il les lit dans l'iPhone et enregistre le fichier <b>factures-garage.json</b>. Choisissez ce fichier ci-dessous.
       Astuce : importez la <b>carte grise</b> d'une nouvelle voiture, sa fiche se remplit toute seule.</div>
       <label class="btn plein" style="position:relative">Choisir le fichier du raccourci
-        <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label>
+        <input type="file" id="fJson" accept=".json,application/json,text/plain" style="position:absolute;inset:0;opacity:0;min-height:0"></label></details>
       <h2>Sans raccourci</h2>
       <p class="meta">Choisissez des photos ou des PDF : ils seront joints, mais vous remplirez les champs vous-même.</p>
       <label class="btn second plein" style="position:relative">Choisir des photos ou PDF
@@ -1203,6 +1231,16 @@
         if (n) location.hash = "valider";
       }
       catch (err) { $("#msg").textContent = "Ce fichier n'a pas pu être lu : " + err.message; }
+    };
+    $("#fScan").onchange = async (e) => {
+      const fs = [...e.target.files]; if (!fs.length) return;
+      $("#msg").textContent = "Lecture du dossier…";
+      try {
+        const r = await importerDossierScan(fs);
+        await compterAValider();
+        if (r.n) location.hash = "valider";
+        else $("#msg").textContent = r.doublons ? `Rien de nouveau : ${r.doublons} document${r.doublons > 1 ? "s" : ""} déjà importé${r.doublons > 1 ? "s" : ""}.` : "Aucune photo dans la sélection.";
+      } catch (err) { $("#msg").textContent = "Impossible de lire le dossier : " + err.message; }
     };
     $("#fDirect").onchange = async (e) => {
       const fs = [...e.target.files]; if (!fs.length) return;

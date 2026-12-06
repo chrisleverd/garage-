@@ -146,3 +146,6 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 
 ## Version 10
 - Plaque lue à côté de « Immatriculation », même avec un chiffre en trop tapé par le garage (CP9229-QP), et rapprochée de la plaque de la fiche (CP-229-QP).
+
+## Version 11
+- Import du dossier Garage-Scan : chaque photo + son fichier texte du même nom. Tout est rempli automatiquement.
