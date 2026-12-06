@@ -137,3 +137,12 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 - Les pièces sont cochées d'office (pas la main-d'œuvre ni les frais) et rangées dans « Pièces » de la voiture.
 - Le carnet d'entretien reconnaît l'huile moteur et le filtre à huile comme une vidange.
 - Montant TTC correct même quand il est sous son libellé (factures en tableau).
+
+## Nouveautés de la version 9
+- Si aucun texte n'a été lu sur une photo, l'appli le signale et propose de coller le texte (Texte en direct de l'iPhone).
+- « Relire ce document » sur un document déjà enregistré : il est relu et remplace l'ancienne intervention.
+- Les documents en attente sont relus automatiquement après une mise à jour de l'appli.
+- « Relire les documents déjà importés » dans l'écran Importer.
+
+## Version 10
+- Plaque lue à côté de « Immatriculation », même avec un chiffre en trop tapé par le garage (CP9229-QP), et rapprochée de la plaque de la fiche (CP-229-QP).
