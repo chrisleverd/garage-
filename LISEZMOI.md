@@ -1,0 +1,100 @@
+# Garage pour iPhone
+
+Une application pour l'historique de vos voitures anciennes, qui fonctionne
+**entièrement sur l'iPhone**, même sans réseau.
+
+## Nouveautés de cette version
+
+- **Import et lecture automatique des factures**, photos et PDF de mail, grâce
+  au raccourci « Factures Garage » (voir `GUIDE-RACCOURCIS.md`). La lecture se
+  fait dans l'iPhone, avec Texte en direct et Apple Intelligence sur l'appareil.
+  L'appli remplit la date, le garage, le montant, le kilométrage et les pièces,
+  et devine la voiture (immatriculation ou modèle). Vous validez.
+- Valider un **contrôle technique** recalcule tout seul la date du prochain
+  (5 ans en carte grise collection, 2 ans sinon).
+- **Rappels** : les échéances sont envoyées dans l'app Rappels de l'iPhone avec
+  le raccourci « Rappels Garage ». Vous êtes prévenu même appli fermée.
+- **iPhone Duo déplié** (et iPad) : mise en page sur deux colonnes.
+
+### Mettre à jour une appli déjà installée
+
+1. Dans votre dépôt GitHub, touchez **Add file → Upload files**.
+2. Renvoyez tous les fichiers de ce zip, puis touchez **Commit changes**.
+3. Ouvrez l'appli Garage deux fois, à une minute d'intervalle : la nouvelle
+   version s'installe.
+
+Vos données ne bougent pas.
+
+- Les données (fiches, interventions, factures, photos) restent **uniquement
+  dans le téléphone**.
+- L'appli est verrouillée : le navigateur lui interdit tout envoi vers Internet.
+- La sauvegarde se fait par un fichier que vous rangez où vous voulez.
+
+## Pourquoi faut-il la mettre en ligne une fois ?
+
+Sur iPhone, une appli web doit être téléchargée une première fois depuis une
+adresse sécurisée (https). On publie donc **le programme**, jamais vos données,
+sur un hébergement gratuit. Ensuite, l'appli est gardée dans le téléphone et
+s'ouvre même en mode avion.
+
+N'importe qui pourrait ouvrir cette adresse, mais il verrait une appli vide :
+vos données ne sont jamais sur le serveur.
+
+## Installation depuis l'iPhone, avec GitHub Pages (gratuit, 10 minutes)
+
+1. Dans l'app **Fichiers**, touchez `garage-iphone.zip` pour le décompresser.
+2. Dans Safari, créez un compte sur **github.com**.
+3. Créez un nouveau dépôt (bouton **+ → New repository**) :
+   - nom : `garage` ;
+   - cochez **Public** ;
+   - validez avec **Create repository**.
+4. Dans le dépôt, touchez **uploading an existing file**. Sélectionnez les
+   6 fichiers du dossier décompressé :
+   - `index.html`
+   - `app.js`
+   - `sw.js`
+   - `manifest.json`
+   - `icone-180.png`
+   - `icone-512.png`
+
+   Puis touchez **Commit changes**.
+5. Allez dans **Settings → Pages**. Sous « Branch », choisissez **main**, puis
+   **Save**. Une à deux minutes plus tard, l'adresse apparaît, du type
+   `https://votre-nom.github.io/garage/`.
+6. Ouvrez cette adresse dans **Safari**, touchez **Partager → Sur l'écran
+   d'accueil**, puis ouvrez l'appli **depuis l'écran d'accueil**.
+
+L'appli est installée. À partir de là, ouvrez-la toujours depuis son icône.
+
+## Sauvegarder (important)
+
+Les données ne sont que dans le téléphone. Un bouton en haut à droite indique
+ce qui n'est pas encore sauvegardé, et l'appli prévient au bout de 30 jours
+sans sauvegarde.
+
+1. Ouvrez **Sauvegarde et restauration → Créer une sauvegarde**.
+2. Choisissez où ranger le fichier :
+   - **Enregistrer dans Fichiers → Sur mon iPhone** : le fichier reste dans le
+     téléphone, et protège si l'appli est supprimée ;
+   - **AirDrop** vers un ordinateur ;
+   - une **clé USB** branchée à l'iPhone : protège aussi si le téléphone est
+     perdu.
+
+Pour restaurer : **Sauvegarde et restauration → Choisir un fichier**. La
+sauvegarde est fusionnée avec ce qui existe, sans rien effacer ni créer de
+doublons.
+
+## À savoir
+
+- Ne supprimez pas l'appli de l'écran d'accueil sans avoir fait une sauvegarde :
+  iOS effacerait ses données.
+- Pour les photos de factures : **+ Intervention → Facture ou photo → Prendre
+  une photo**. Elles sont réduites automatiquement.
+- Le **dossier d'historique** de chaque voiture s'imprime ou s'enregistre en
+  PDF, pour une vente ou une expertise.
+
+## Pour plus tard (PC, assistant)
+
+Chaque fiche porte un identifiant unique et sa date de modification. La
+synchronisation avec le PC et le branchement sur l'assistant pourront donc
+s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.

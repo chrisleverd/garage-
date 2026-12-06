@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Garage">
+<meta name="theme-color" content="#7a1f2b">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; img-src 'self' blob: data:; frame-src blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icone-180.png">
+<title>Garage</title>
+<style>
+:root{--bg:#f6f5f2;--carte:#fff;--encre:#1b1d21;--doux:#6b6f76;--trait:#dcd9d2;
+--accent:#7a1f2b;--bouton:#7a1f2b;--urgent:#b3261e;--bientot:#a8650a;--ok:#2e6b3f;--info:#4a5a70}
+@media(prefers-color-scheme:dark){:root{--bg:#141518;--carte:#1d1f23;--encre:#ecebe7;
+--doux:#9a9ea5;--trait:#33363c;--accent:#e0717f;--bouton:#9b2a3a;--urgent:#ff8a80;--bientot:#f0b45a;--ok:#7fcf95;--info:#9fb3cf}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--encre);font:16px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif;
+overflow-x:clip;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;background:#7a1f2b;color:#fff;
+padding:calc(env(safe-area-inset-top) + 10px) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));
+display:flex;align-items:center;gap:10px}
+header h1{font-size:19px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#retour{background:none;border:0;color:#fff;font-size:28px;line-height:1;padding:0 6px 0 0;min-width:32px;min-height:44px;cursor:pointer}
+#statut{font-size:12px;padding:5px 10px;border-radius:14px;background:rgba(255,255,255,.16);border:0;color:#fff;
+min-height:32px;white-space:nowrap;cursor:pointer}
+#statut.attente{background:#a8650a}#statut.erreur{background:#b3261e}
+main{max-width:760px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-left)) 90px}
+h2{font-size:18px;margin:24px 0 8px}
+.carte{display:block;background:var(--carte);border:1px solid var(--trait);border-radius:12px;padding:14px 16px;
+margin-bottom:10px;color:inherit;text-decoration:none}
+.carte h3{margin:0;font-size:18px}.meta{color:var(--doux);font-size:14px}
+.chiffres{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px}.chiffres b{display:block;font-size:17px;white-space:nowrap}
+.chiffres span{font-size:12px;color:var(--doux)}
+.alerte{padding:9px 12px;border-left:4px solid;background:var(--carte);margin:6px 0;border-radius:4px;font-size:15px}
+.urgent{border-color:var(--urgent)}.bientot{border-color:var(--bientot)}.info{border-color:var(--info);color:var(--doux)}
+.frise{list-style:none;padding:0;margin:0 0 0 6px;border-left:2px solid var(--trait)}
+.frise li{position:relative;padding:2px 0 16px 18px}
+.frise li::before{content:"";position:absolute;left:-7px;top:8px;width:12px;height:12px;border-radius:50%;background:var(--accent)}
+.date{font-weight:700;font-variant-numeric:tabular-nums}
+.tag{font-size:12px;padding:1px 8px;border-radius:10px;border:1px solid var(--trait);color:var(--doux);margin-left:6px;white-space:nowrap}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.btn,button.btn{font:inherit;font-weight:600;min-height:44px;padding:10px 16px;border-radius:10px;border:0;
+background:var(--bouton);color:#fff;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.btn.second{background:var(--carte);color:var(--accent);border:1px solid var(--trait)}
+.btn.danger{background:none;color:var(--urgent);border:1px solid var(--trait)}
+.btn.plein{width:100%}
+form{display:grid;gap:12px}label{font-size:14px;color:var(--doux);display:grid;gap:4px}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:10px;border:1px solid var(--trait);border-radius:8px;
+background:var(--carte);color:var(--encre);min-height:44px}textarea{min-height:80px}
+input[type=checkbox]{width:22px;height:22px;min-height:0}.case{display:flex;align-items:center;gap:10px;color:var(--encre)}
+.deux{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;padding:7px 4px;border-bottom:1px solid var(--trait);vertical-align:top}
+th{color:var(--doux);font-weight:500;width:42%}
+.vide{color:var(--doux);font-style:italic}
+.doc{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--trait);
+color:inherit;text-decoration:none}
+.apercu img{max-width:100%;border-radius:8px;border:1px solid var(--trait)}
+.apercu iframe{width:100%;height:70vh;border:1px solid var(--trait);border-radius:8px;background:#fff}
+.bandeau{background:var(--carte);border:1px solid var(--trait);border-radius:12px;padding:12px 14px;margin-bottom:12px;font-size:15px}
+#chercher{margin:4px 0 4px}
+main a:not(.btn):not(.carte):not(.doc):not(.lien-bandeau){color:var(--accent)}
+.lien-bandeau{display:flex;justify-content:space-between;align-items:center;color:inherit;text-decoration:none;border-color:var(--accent)}
+.actions.trois{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin:0 0 12px}
+.facture{display:grid;gap:10px}.facture label{gap:4px}
+.apercu-facture img{width:100%;max-height:260px;object-fit:contain;background:var(--bg);border-radius:8px;border:1px solid var(--trait)}
+.apercu-facture .pdf{height:120px;display:grid;place-content:center;text-align:center;font-weight:700;font-size:22px;color:var(--accent);
+background:var(--bg);border:1px solid var(--trait);border-radius:8px}
+.texte-lu{white-space:pre-wrap;font-size:12px;max-height:200px;overflow:auto;background:var(--bg);padding:8px;border-radius:6px}
+/* iPhone Duo déplié, iPad : deux colonnes */
+@media (min-width:700px){
+  main{max-width:1100px}
+  .grille-voitures{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}.grille-voitures .carte{margin:0}
+  .colonnes{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:28px;align-items:start}
+  .grille-factures{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;align-items:start}
+  .grille-factures .carte{margin:0}
+  form#f{max-width:640px}
+}
+@media print{header,.noprint{display:none!important}body{background:#fff;color:#000}main{padding:0}}
+</style>
+</head>
+<body>
+<header>
+  <button id="retour" aria-label="Retour" hidden>‹</button>
+  <h1 id="titre">Garage</h1>
+  <button id="statut" aria-live="polite">…</button>
+</header>
+<main id="vue"><p class="vide">Chargement…</p></main>
+<script src="app.js"></script>
+</body>
+</html>
