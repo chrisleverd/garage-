@@ -130,3 +130,10 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 - Bouton « Sauvegarder maintenant » sur l'accueil.
 - Import : factures de plusieurs pages, détection des doublons, garages retenus (une facture d'un garage connu va directement sur la bonne voiture).
 - Facultatif : Apple Intelligence dans le raccourci pour une lecture plus fine. Tout reste sur l'iPhone.
+
+## Nouveautés de la version 8
+- Chaque ligne de la facture est lue : désignation, quantité, montant.
+- La rubrique « Travaux effectués » devient le titre et le détail de l'intervention.
+- Les pièces sont cochées d'office (pas la main-d'œuvre ni les frais) et rangées dans « Pièces » de la voiture.
+- Le carnet d'entretien reconnaît l'huile moteur et le filtre à huile comme une vidange.
+- Montant TTC correct même quand il est sous son libellé (factures en tableau).

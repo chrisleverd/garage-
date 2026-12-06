@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "7";
-  const DATE_VERSION = "06/12/2026 (v7)";
+  const VERSION_APPLI = "8";
+  const DATE_VERSION = "06/12/2026 (v8)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -238,28 +238,28 @@
   // ---------- Carnets d'entretien par modèle (intervalles indicatifs, à ajuster) ----------
   const PLANS = {
     citroen_a: { nom: "Citroën 2CV / Méhari", ops: [
-      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Vidange moteur", mots: "vidange|huile moteur|filtre [àa] huile", mois: 12, km: 5000 },
       { nom: "Graissage du train avant", mots: "graissage|graisser|rotule", mois: 6, km: 1500 },
       { nom: "Allumage (vis platinées, bougies)", mots: "allumage|platin|rupteur|bougie", mois: 24, km: 10000 },
       { nom: "Liquide de frein (LHM)", mots: "liquide de frein|lhm", mois: 24 },
       { nom: "Courroie", mots: "courroie", mois: 36 },
       { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
     porsche_air: { nom: "Porsche 911 à refroidissement par air", ops: [
-      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Vidange moteur", mots: "vidange|huile moteur|filtre [àa] huile", mois: 12, km: 5000 },
       { nom: "Réglage des soupapes", mots: "soupape|culbuteur|jeu aux", mois: 24, km: 10000 },
       { nom: "Bougies et allumage", mots: "bougie|allumage", mois: 24, km: 10000 },
       { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
       { nom: "Courroie de ventilateur", mots: "courroie", mois: 36 },
       { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
     vw_air: { nom: "Volkswagen Combi à refroidissement par air", ops: [
-      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Vidange moteur", mots: "vidange|huile moteur|filtre [àa] huile", mois: 12, km: 5000 },
       { nom: "Réglage des culbuteurs", mots: "culbuteur|soupape|jeu aux", mois: 12, km: 5000 },
       { nom: "Allumage (vis platinées, bougies)", mots: "allumage|platin|rupteur|bougie", mois: 24, km: 10000 },
       { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
       { nom: "Courroie", mots: "courroie", mois: 36 },
       { nom: "Pneus (âge)", mots: "pneu", mois: 72 } ] },
     standard: { nom: "Voiture ancienne (général)", ops: [
-      { nom: "Vidange moteur", mots: "vidange", mois: 12, km: 5000 },
+      { nom: "Vidange moteur", mots: "vidange|huile moteur|filtre [àa] huile", mois: 12, km: 5000 },
       { nom: "Liquide de frein", mots: "liquide de frein", mois: 24 },
       { nom: "Liquide de refroidissement", mots: "refroidissement|antigel", mois: 36 },
       { nom: "Courroie de distribution", mots: "distribution", mois: 60 },
@@ -930,6 +930,37 @@
   };
   const propre = (s, max = 24) => String(s || "").toUpperCase().replace(/[^A-Z0-9\-\/ ]/g, "").replace(/\s{2,}/g, " ").trim().slice(0, max);
 
+  // Lignes d'une facture : désignation, quantité, prix. Marche ligne par ligne
+  // (« HUILE MOTEUR 21,50 € 11 236,50 € ») et, si la lecture a séparé les colonnes,
+  // garde au moins les désignations situées entre l'en-tête et le total.
+  const NON_PIECE = /main[s]?\s*d.?\s*(?:œ|oe)uvre|montage|[ée]quilibrage|passage\s+au\s+banc|fourniture|frais|livraison|recyclage|d[ée]chets|forfait|diagnostic|essai|nettoyage|d[ée]placement|remise|port\b/i;
+  function lignesFacture(lignes) {
+    const MT = "(\\d{1,3}(?:[ .\\u202f]\\d{3})*[,.]\\d{2}|\\d+[,.]\\d{2})";
+    const debut = lignes.findIndex((l) => /d[ée]signation|libell[ée]|description\s+des|article/i.test(l));
+    let fin = lignes.findIndex((l, i) => i > debut && /total|net\s*[àa]\s*payer|travaux\s+effectu/i.test(l));
+    if (fin < 0) fin = lignes.length;
+    const zone = lignes.slice(debut + 1, fin), out = [];
+    for (const l of zone) {
+      if (/total|tva|ttc|siret|t[ée]l\b|fax|page\s*\d/i.test(l)) continue;
+      const m = l.match(new RegExp(`^(.*?[A-Za-zÀ-ÿœ]{3}.*?)\\s+${MT}\\s*€?(.*)$`));
+      if (m) {
+        const nomL = m[1].replace(/[\s:.\-]+$/, ""), pu = lireNombre(m[2]);
+        const reste = m[3] || "", q = reste.match(/^\s*(\d+(?:[,.]\d+)?)(?![,.]?\d*\s*€?\s*%)/);
+        const qte = q && !/[,.]\d{2}\b/.test(q[1]) ? lireNombre(q[1]) : 1;
+        // On retire la quantité avant de lire les montants, sinon « 4 258,00 » devient 4 258 €
+        const apresQte = q && qte !== 1 || (q && q[1] === "1" && /^\s*1\s+\d/.test(reste)) ? reste.slice(q[0].length) : reste;
+        const montantsReste = [...apresQte.matchAll(new RegExp(MT, "g"))].map((x) => lireNombre(x[1]))
+          .filter((v) => pu == null || !qte || Math.abs(v - pu * qte) < 0.05 || v === pu);
+        const total = montantsReste.length ? montantsReste[montantsReste.length - 1] : pu != null ? Math.round(pu * (qte || 1) * 100) / 100 : null;
+        out.push({ nom: jolieLigne(nomL), qte, pu, total, piece: !NON_PIECE.test(nomL) });
+      } else if (debut >= 0 && /^[A-Za-zÀ-ÿœ'’][A-Za-zÀ-ÿœ0-9'’ .,\-/]{2,60}$/.test(l.trim()) && !/montant|unitaire|qt[ée]|remise|prix|sous.total/i.test(l)) {
+        out.push({ nom: jolieLigne(l.trim()), qte: null, pu: null, total: null, piece: !NON_PIECE.test(l) });
+      }
+    }
+    return out.filter((x) => (x.total == null || x.total > 0) && x.nom.length > 2).slice(0, 40);
+  }
+  function jolieLigne(x) { x = x.replace(/[.\s]+$/, "").trim(); return x === x.toUpperCase() ? x.charAt(0) + x.slice(1).toLocaleLowerCase("fr") : x; }
+
   function analyserTexte(texte) {
     const t = String(texte || "");
     const T = t.toUpperCase();
@@ -963,13 +994,14 @@
     if (!marque) marque = MARQUES.find((m) => new RegExp(`\\b${m}\\b`).test(T.normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || new RegExp(`\\b${m}\\b`).test(T)) || "";
     r.marque = joliMarque(marque);
     let modele = apres(t, "\\bD\\.\\s?3\\.?", "([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ \\-\\.]{0,30})")
-      || apres(t, "\\bmod[èe]le\\b", "([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ \\-\\.]{0,30})");
+      || apres(t, "\\bmod[èe]le\\b", "([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ \\-\\.,]{0,30})");
     if (!modele && marque) {
       const ligne = lignes.find((l) => l.toUpperCase().includes(marque));
       if (ligne) modele = (ligne.toUpperCase().split(marque)[1] || "").replace(/^[\s:\-]+/, "")
         .split(/\s{2,}|[,;]|\s\d+[,.]\d{2}|\s(?:IMMAT\w*|N°|KM|DU|LE|DE|EN)\b/)[0].split(/\s+/).slice(0, 3).join(" ");
     }
-    modele = String(modele || "").replace(/\s{2,}.*$/, "").trim();
+    modele = String(modele || "").replace(/\s{2,}.*$/, "").replace(/[,.\s-]+$/, "").trim();
+    if (marque && modele.toUpperCase().startsWith(marque)) modele = modele.slice(marque.length).replace(/^[\s:\-]+/, "");
     if (/^(SUR|LE|LA|LES|DE|DU|DES|ET|EN|AU|AUX|POUR|PAR|AVEC|L|D|UN|UNE|A)\b/i.test(modele) || modele.length < 2) modele = "";
     r.modele = String(modele || "").trim().slice(0, 30);
 
@@ -987,19 +1019,33 @@
     // Facture : date, montant, km, garage, titre
     r.date = lireDate(lignes.find((l) => /date|factur|le\s+\d/i.test(l) && lireDate(l))) || lireDate(t);
     const montants = [];
-    for (const l of lignes) if (/total|ttc|net\s*à\s*payer|montant\s*d[uû]|à\s*payer/i.test(l)) {
-      for (const m of l.matchAll(/(\d{1,3}(?:[ .\u202f]\d{3})*(?:[,.]\d{2})|\d+[,.]\d{2})/g)) {
+    // Le montant peut être sur la ligne du libellé ou juste en dessous (factures en tableau)
+    lignes.forEach((l, i) => {
+      if (!/total|ttc|net\s*à\s*payer|montant\s*d[uû]|à\s*payer/i.test(l)) return;
+      const suite = lignes[i + 1] && !/[a-zà-ÿ]{3}/i.test(lignes[i + 1]) ? " " + lignes[i + 1] : "";
+      for (const m of (l + suite).matchAll(/(\d{1,3}(?:[ .\u202f]\d{3})*(?:[,.]\d{2})|\d+[,.]\d{2})(?!\d)(\s*%)?/g)) {
+        if (m[2]) continue; // un taux de TVA, pas un montant
         const v = lireNombre(m[1]); if (v != null && v < 500000) montants.push(v);
       }
-    }
+    });
     r.montant = montants.length ? Math.max(...montants) : null;
     const k = t.match(/(\d{1,3}(?:[ .\u202f]?\d{3})+|\d{4,6})\s*km\b/i) || t.match(/kilom[ée]trage\D{0,15}(\d[\d .\u202f]{2,8})/i);
     r.km = k ? lireNombre(k[1].replace(/[ .\u202f]/g, "")) : null;
     r.garage = r.type_document === "carte_grise" ? "" : (lignes.find((l) => /[a-z]{3}/i.test(l) && !/factur|devis|date|page|tél|tel\b|siret|n°|certificat|r[ée]publique/i.test(l)) || "").slice(0, 60);
-    const article = lignes.find((l) => /[a-zé]{3}.*\d+[,.]\d{2}/i.test(l) && !/total|ttc|tva|net|payer|montant|sous-total|remise/i.test(l));
+    const article = lignes.find((l) => /[a-zé]{3}.*\d+[,.]\d{2}/i.test(l) && !/total|ttc|tva|net|payer|montant|sous-total|remise|main[s]?\s*d.?\s*(?:œ|oe)uvre/i.test(l));
+    // Rubrique « Travaux effectués » : le meilleur résumé de la facture
+    const iTrav = lignes.findIndex((l) => /travaux\s+(?:effectu|r[ée]alis)|d[ée]tail\s+des\s+travaux|interventions?\s+r[ée]alis/i.test(l));
+    const travaux = iTrav < 0 ? [] : lignes.slice(iTrav + 1, iTrav + 9)
+      .filter((l) => /[a-zà-ÿ]{3}/i.test(l))
+      .filter((l, i, tab) => !/tva|siret|si[èe]ge|capital|soci[ée]t[ée]|internet|mail|r\.?c\.?s/i.test(l) && !tab.slice(0, i).some((x) => /tva\s+acquitt|siret/i.test(x)));
+    const joli = (x) => { x = x.replace(/[.!\s]+$/, "").trim(); return x === x.toUpperCase() ? x.charAt(0) + x.slice(1).toLocaleLowerCase("fr") : x; };
+    r.lignes = lignesFacture(lignes);
+    r.description = [travaux.map(joli).join("\n"),
+      r.lignes.length ? "Détail de la facture :\n" + r.lignes.map((x) => `- ${x.nom}${x.qte && x.qte !== 1 ? ` ×${String(x.qte).replace(".", ",")}` : ""}${x.total != null ? ` : ${euros(x.total)}` : ""}`).join("\n") : ""]
+      .filter(Boolean).join("\n\n");
     r.titre = r.type_document === "controle_technique" ? "Contrôle technique"
       : r.type_document === "carte_grise" ? "Carte grise" : r.type_document === "assurance" ? "Attestation d'assurance"
-      : /vidange/i.test(t) ? "Vidange" : article ? article.replace(/\s*\d[\d\s.]*[,.]\d{2}\s*€?\s*$/, "").trim().slice(0, 60) : "";
+      : travaux.length ? joli(travaux[0]).slice(0, 60) : /vidange/i.test(t) ? "Vidange" : article ? article.replace(/\s*\d[\d\s.]*[,.]\d{2}\s*€?\s*$/, "").trim().slice(0, 60) : "";
     r.type = r.type_document === "controle_technique" ? "controle_technique" : /vidange|r[ée]vision|entretien/i.test(t) ? "entretien" : "reparation";
     if (r.type_document === "controle_technique") r.resultat_ct = /D[ÉE]FAVORABLE|CONTRE[- ]VISITE/.test(T) ? "défavorable" : /FAVORABLE/.test(T) ? "favorable" : "";
     return r;
@@ -1068,7 +1114,8 @@
       vehicule: ia.vehicule || "",
       type: TYPES_IA[String(ia.type || "").toLowerCase()] || bas.type,
       titre: String(choix(ia.titre, ia.resume, bas.titre) || "").slice(0, 100),
-      description: Array.isArray(ia.pieces) ? ia.pieces.join(", ") : String(choix(ia.pieces, ia.travaux) || ""),
+      description: Array.isArray(ia.pieces) ? ia.pieces.join(", ") : String(choix(ia.pieces, ia.travaux) || bas.description || ""),
+      lignes: bas.lignes || [],
       lu_par_ia: !!analyserIA(element.extraction),
     };
     if (!c.annee && c.date_premiere_immatriculation) c.annee = Number(c.date_premiere_immatriculation.slice(0, 4));
@@ -1259,7 +1306,10 @@
             <div class="deux"><label>Date<input type="date" name="date" value="${esc(c.date)}"></label>
             <label>Type<select name="type">${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
             <label>Titre<input name="titre" value="${esc(c.titre)}"></label>
-            <label>Pièces, travaux<textarea name="description">${esc(c.description)}</textarea></label>
+            <label>Pièces, travaux<textarea name="description" rows="8">${esc(c.description)}</textarea></label>
+            ${(c.lignes || []).length ? `<details class="pieces-facture" open><summary><b>${c.lignes.length} lignes lues sur la facture</b> · cochez les pièces à ranger dans « Pièces »</summary>
+              ${c.lignes.map((l, j) => `<label class="ligne-fiche"><input type="checkbox" name="piece" value="${j}" ${l.piece ? "checked" : ""}>
+                <span>${esc(l.nom)}${l.qte && l.qte !== 1 ? ` ×${esc(String(l.qte).replace(".", ","))}` : ""}</span><span class="meta">${l.total != null ? euros(l.total) : ""}</span></label>`).join("")}</details>` : ""}
             <div class="deux"><label>Montant TTC (€)<input name="cout" type="number" step="0.01" inputmode="decimal" value="${c.cout ?? ""}"></label>
             <label>Kilométrage<input name="km" type="number" inputmode="numeric" value="${c.km ?? ""}"></label></div>
             <label>Garage<input name="garage" value="${esc(c.garage)}"></label></fieldset>
@@ -1325,8 +1375,16 @@
         let evt = null;
         if (avecEvt) {
           evt = { id: nouvelId(), vehicule_id: vid, date: fd.get("date") || aujourdhui(), type: fd.get("type"), titre: fd.get("titre").trim(),
-            description: fd.get("description").trim() || null, cout: nombre(fd.get("cout")), km: nombre(fd.get("km")), garage: fd.get("garage").trim() || null };
+            description: fd.get("description").trim() || null, cout: nombre(fd.get("cout")), km: nombre(fd.get("km")), garage: fd.get("garage").trim() || null,
+            lignes: x.champs.lignes && x.champs.lignes.length ? x.champs.lignes : undefined };
           await sauver("evenements", evt);
+          const choisies = fd.getAll("piece").map(Number).map((j) => (x.champs.lignes || [])[j]).filter(Boolean);
+          if (choisies.length) {
+            const vv = etat.vehicules.get(vid);
+            const nouvelles = choisies.map((l) => ({ id: nouvelId(), nom: l.nom, reference: "", fournisseur: evt.garage || "", prix: l.total,
+              date: evt.date, notes: `${l.qte && l.qte !== 1 ? "Quantité " + String(l.qte).replace(".", ",") + " · " : ""}Facture du ${fr(evt.date)}`, evenement_id: evt.id }));
+            await sauver("vehicules", { ...vv, pieces: [...(vv.pieces || []), ...nouvelles] });
+          }
         }
 
         // 3. Le document lui-même
