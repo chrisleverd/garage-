@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "17";
-  const DATE_VERSION = "07/12/2026 (v17)";
+  const VERSION_APPLI = "18";
+  const DATE_VERSION = "07/12/2026 (v18)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -38,7 +38,10 @@
   const fr = (d) => d && d.length >= 10 ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : "";
   const nb = (v) => Number(v).toLocaleString("fr-FR", { maximumFractionDigits: 0 });
   const km = (v) => v == null || v === "" ? "" : `${nb(v)} km`;
-  const euros = (v) => v == null || v === "" ? "" : `${nb(v)} €`;
+  // Centimes affichés quand il y en a (29,40 €), sinon montant rond (313 €)
+  const euros = (v) => { if (v == null || v === "") return ""; const n = Number(v);
+    return Math.abs(n) >= 1000 || Number.isInteger(Math.round(n * 100) / 100) && Math.round(n * 100) % 100 === 0 ? `${nb(n)} €`
+      : `${n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`; };
   const heure = (ms) => new Date(ms).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
   const jour = (s) => { const [a, m, j] = s.split("-").map(Number); return new Date(a, m - 1, j); };
   const joursAvant = (s) => Math.round((jour(s) - jour(aujourdhui())) / 86400000);
@@ -189,7 +192,7 @@
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   function chiffres(v) {
     const ev = evenementsDe(v.id);
-    const kms = ev.map((e) => e.km).filter((k) => k != null && k !== "");
+    const kms = [...ev.map((e) => e.km), ...(v.pleins || []).map((p) => p.km)].filter((k) => k != null && k !== "");
     const dep = ev.reduce((s, e) => s + (Number(e.cout) || 0), 0);
     return { km: kms.length ? Math.max(...kms.map(Number)) : v.km_achat, depenses: dep,
              total: (Number(v.prix_achat) || 0) + dep, nbDocs: documentsDe(v.id).length };
@@ -364,6 +367,295 @@
     $("#sup").onclick = async () => { if (!confirm(`Supprimer « ${it.nom} » ?`)) return; await enregistrer(null); location.hash = `surveillance/${vid}`; };
   }
 
+  // =====================================================================
+  //  Version 18 : carnet de bord (pleins, consommation, sorties), mémo technique,
+  //  check-list avant de partir, bon de travaux, annonce de vente, export tableur.
+  // =====================================================================
+  const vehiculeOuAccueil = (vid) => { const v = etat.vehicules.get(vid); if (!v || v.supprime) { location.hash = ""; return null; } return v; };
+  const majVehicule = (vid, champs) => sauver("vehicules", { ...etat.vehicules.get(vid), ...champs });
+  const n2 = (x, d = 1) => Number(x).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
+  async function partagerTexte(texte, titre, bouton) {
+    try { if (navigator.share) { await navigator.share({ title: titre, text: texte }); return; } } catch (e) { if (e.name === "AbortError") return; }
+    try { await navigator.clipboard.writeText(texte); if (bouton) { const t = bouton.textContent; bouton.textContent = "✓ Copié"; setTimeout(() => (bouton.textContent = t), 1800); } }
+    catch { alert("Sélectionnez le texte et copiez-le."); }
+  }
+  async function copierTexte(texte, bouton) {
+    try { await navigator.clipboard.writeText(texte); const t = bouton.textContent; bouton.textContent = "✓ Copié"; setTimeout(() => (bouton.textContent = t), 1800); }
+    catch { alert("Sélectionnez le texte et copiez-le."); }
+  }
+
+  // ---------- Carnet de bord : pleins et consommation ----------
+  function statsCarburant(v) {
+    const p = (v.pleins || []).filter((x) => x.date).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.km || 0) - (b.km || 0));
+    const an = aujourdhui().slice(0, 4), cetteAnnee = p.filter((x) => x.date.startsWith(an));
+    // Consommation « de plein complet à plein complet » : la seule méthode fiable
+    let litres = 0, kmParcourus = 0, depuis = null, cumul = 0;
+    for (const x of p) {
+      if (x.km == null) continue;
+      if (depuis != null) cumul += Number(x.litres) || 0;
+      if (x.complet !== false) {
+        if (depuis != null && x.km > depuis) { litres += cumul; kmParcourus += x.km - depuis; }
+        depuis = x.km; cumul = 0;
+      }
+    }
+    const totLitres = p.reduce((s, x) => s + (Number(x.litres) || 0), 0), totPrix = p.reduce((s, x) => s + (Number(x.prix) || 0), 0);
+    const conso = kmParcourus > 0 ? litres / kmParcourus * 100 : null;
+    return { pleins: p, conso, prixLitre: totLitres ? totPrix / totLitres : null, coutKm: conso && totLitres ? conso / 100 * totPrix / totLitres : null,
+      anneeEuros: cetteAnnee.reduce((s, x) => s + (Number(x.prix) || 0), 0), anneeLitres: cetteAnnee.reduce((s, x) => s + (Number(x.litres) || 0), 0), totPrix };
+  }
+  function ecranBord(vid) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    entete("Carnet de bord", `#v/${vid}`);
+    const s = statsCarburant(v), an = aujourdhui().slice(0, 4), c = chiffres(v);
+    const sorties = evenementsDe(vid).filter((e) => e.type === "sortie");
+    const sortiesAn = sorties.filter((e) => (e.date || "").startsWith(an));
+    vue.innerHTML = `<div class="chiffres carte">
+        <div><b>${km(c.km) || "—"}</b><span>compteur</span></div>
+        <div><b>${nb(kmCetteAnnee(v))} km</b><span>en ${an}${v.km_max_annuel ? ` / ${nb(v.km_max_annuel)}` : ""}</span></div>
+        <div><b>${s.conso ? n2(s.conso) + " L" : "—"}</b><span>aux 100 km</span></div>
+        <div><b>${s.prixLitre ? n2(s.prixLitre, 2) + " €" : "—"}</b><span>le litre en moyenne</span></div>
+        <div><b>${s.coutKm ? n2(s.coutKm * 100, 0) + " €" : "—"}</b><span>de carburant aux 100 km</span></div>
+        <div><b>${euros(s.anneeEuros) || "0 €"}</b><span>de carburant en ${an}</span></div>
+        <div><b>${sortiesAn.length}</b><span>sortie${sortiesAn.length > 1 ? "s" : ""} en ${an}</span></div></div>
+      ${!s.conso && s.pleins.length < 2 ? `<p class="meta">La consommation apparaît après deux pleins complets avec le kilométrage.</p>` : ""}
+      <h2>Noter un plein</h2>
+      <form id="fPlein" class="carte"><div class="deux"><label>Date<input type="date" name="date" value="${aujourdhui()}" required></label>
+        <label>Compteur (km)<input name="km" type="number" inputmode="numeric" placeholder="${c.km ?? ""}"></label></div>
+        <div class="deux"><label>Litres<input name="litres" type="number" step="0.01" inputmode="decimal" required></label>
+        <label>Prix payé (€)<input name="prix" type="number" step="0.01" inputmode="decimal"></label></div>
+        <div class="deux"><label>Carburant<input name="carburant" list="carbus" value="${esc(s.pleins.at(-1)?.carburant || (v.memo || {}).carburant || "")}"></label>
+        <label>Station<input name="station"></label></div>
+        <datalist id="carbus"><option value="SP98"><option value="SP95"><option value="SP95-E10"><option value="SP98 + additif"><option value="Gazole"><option value="E85"></datalist>
+        <label class="case"><input type="checkbox" name="complet" checked> Plein complet (réservoir rempli)</label>
+        <button class="btn plein">Enregistrer le plein</button></form>
+      <h2>Noter une sortie</h2>
+      <form id="fSortie" class="carte"><div class="deux"><label>Date<input type="date" name="date" value="${aujourdhui()}" required></label>
+        <label>Compteur au retour (km)<input name="km" type="number" inputmode="numeric"></label></div>
+        <label>Sortie<input name="titre" placeholder="ex. : Balade du club, Route des Crêtes" required></label>
+        <div class="deux"><label>Distance (km)<input name="distance" type="number" inputmode="numeric"></label>
+        <label>Météo<select name="meteo"><option value="">—</option><option>☀️ Beau</option><option>⛅ Nuageux</option><option>🌧️ Pluie</option><option>❄️ Froid</option></select></label></div>
+        <label>Souvenirs, remarques sur la voiture<textarea name="note" rows="2" placeholder="ex. : chauffe un peu en côte, bruit à l'arrière"></textarea></label>
+        <button class="btn plein">Enregistrer la sortie</button></form>
+      <h2>Derniers pleins</h2>
+      ${s.pleins.slice().reverse().slice(0, 30).map((x) => `<div class="ligne-fiche"><span>${fr(x.date)} · ${n2(x.litres, 2)} L${x.prix ? " · " + euros(x.prix) : ""}
+        <span class="meta" style="display:block">${esc([x.km != null ? km(x.km) : "", x.carburant, x.station, x.complet === false ? "partiel" : ""].filter(Boolean).join(" · "))}</span></span>
+        <button type="button" class="btn danger petit" data-sup-plein="${x.id}">×</button></div>`).join("") || `<p class="vide">Aucun plein noté.</p>`}
+      <h2>Sorties</h2>
+      ${sorties.slice(0, 30).map((e) => `<div class="ligne-fiche"><span><b>${esc(e.titre)}</b><span class="meta" style="display:block">${fr(e.date)}${e.km != null ? " · " + km(e.km) : ""}${e.description ? " · " + esc(e.description) : ""}</span></span></div>`).join("") || `<p class="vide">Aucune sortie notée.</p>`}`;
+    $("#fPlein").onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const p = { id: nouvelId(), date: fd.get("date"), km: nombre(fd.get("km")), litres: nombre(fd.get("litres")), prix: nombre(fd.get("prix")),
+        carburant: fd.get("carburant").trim() || null, station: fd.get("station").trim() || null, complet: fd.get("complet") === "on" };
+      await majVehicule(vid, { pleins: [...(etat.vehicules.get(vid).pleins || []), p] }); ecranBord(vid);
+    };
+    $("#fSortie").onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const desc = [fd.get("distance") ? `${fd.get("distance")} km` : "", fd.get("meteo"), fd.get("note").trim()].filter(Boolean).join(" · ");
+      await sauver("evenements", { id: nouvelId(), vehicule_id: vid, date: fd.get("date"), type: "sortie", titre: fd.get("titre").trim(),
+        description: desc, km: nombre(fd.get("km")), cout: null, garage: null });
+      ecranBord(vid);
+    };
+    vue.querySelectorAll("[data-sup-plein]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Supprimer ce plein ?")) return;
+      await majVehicule(vid, { pleins: (etat.vehicules.get(vid).pleins || []).filter((x) => x.id !== b.dataset.supPlein) }); ecranBord(vid);
+    });
+  }
+
+  // ---------- Mémo technique ----------
+  const MEMO = [["Pneus", [["pneus_dim", "Dimension des pneus", "ex. : 125 R 15"], ["pneus_av", "Pression avant (bar)", "1,4"], ["pneus_ar", "Pression arrière (bar)", "1,8"],
+      ["pneus_date", "Date des pneus (DOT)", "ex. : 2321 = semaine 23 de 2021"]]],
+    ["Moteur", [["huile_moteur", "Huile moteur", "ex. : 20W50 minérale"], ["huile_qte", "Quantité d'huile (L)", "ex. : 2,2"], ["filtre_huile", "Filtre à huile (réf.)"],
+      ["filtre_air", "Filtre à air (réf.)"], ["bougies", "Bougies (réf. et écartement)"], ["allumage", "Allumage (vis platinées, avance)"], ["courroie", "Courroie (réf.)"],
+      ["refroidissement", "Liquide de refroidissement"]]],
+    ["Transmission et freins", [["huile_boite", "Huile de boîte / pont"], ["liquide_frein", "Liquide de frein", "ex. : DOT 4, LHM"]]],
+    ["Électricité", [["batterie", "Batterie", "ex. : 6 V 60 Ah"], ["ampoules", "Ampoules"], ["fusibles", "Fusibles"]]],
+    ["Carburant", [["carburant", "Carburant", "ex. : SP98 + additif"], ["reservoir", "Réservoir (L)"]]],
+    ["Divers", [["cles", "Clés, codes, astuces"], ["autres", "Autres notes"]]]];
+  function ecranMemo(vid, edition) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    const m = v.memo || {}, rempli = MEMO.some(([, cs]) => cs.some(([k]) => m[k]));
+    entete("Mémo technique", `#v/${vid}`);
+    if (edition || !rempli) {
+      vue.innerHTML = `<p class="meta">Tout ce qu'on cherche au mauvais moment : pression des pneus, huile, références… Remplissez ce que vous savez.</p>
+        <form id="f">${MEMO.map(([t, cs]) => `<h2>${t}</h2>${cs.map(([k, l, ph]) => `<label>${l}<input name="${k}" value="${esc(m[k] || "")}" placeholder="${esc(ph || "")}"></label>`).join("")}`).join("")}
+        <button class="btn plein">Enregistrer</button></form>`;
+      $("#f").onsubmit = async (e) => {
+        e.preventDefault(); const fd = new FormData(e.target), memo = {};
+        for (const [, cs] of MEMO) for (const [k] of cs) { const x = fd.get(k).trim(); if (x) memo[k] = x; }
+        await majVehicule(vid, { memo }); location.hash = `v/${vid}/memo`; ecranMemo(vid);
+      };
+      return;
+    }
+    const texte = MEMO.map(([t, cs]) => { const l = cs.filter(([k]) => m[k]).map(([k, lib]) => `${lib} : ${m[k]}`); return l.length ? `${t}\n${l.join("\n")}` : ""; }).filter(Boolean).join("\n\n");
+    vue.innerHTML = `${MEMO.map(([t, cs]) => { const l = cs.filter(([k]) => m[k]); return l.length ? `<h2>${t}</h2><div class="carte">${l.map(([k, lib]) =>
+        `<div class="ligne-fiche"><span class="meta">${lib}</span><b>${esc(m[k])}</b></div>`).join("")}</div>` : ""; }).join("")}
+      <div class="actions"><button class="btn" id="modif">Modifier</button><button class="btn second" id="partager">Partager</button></div>`;
+    $("#modif").onclick = () => ecranMemo(vid, true);
+    $("#partager").onclick = (e) => partagerTexte(`${v.nom} — mémo technique\n\n${texte}`, "Mémo technique", e.target);
+  }
+
+  // ---------- Check-list avant de partir ----------
+  const DEPART = ["Niveau d'huile", "Niveau de liquide de refroidissement", "Niveau de liquide de frein", "Pression des pneus", "Éclairage, clignotants, stop",
+    "Essuie-glaces et lave-glace", "Carburant suffisant", "Papiers à bord (carte grise, assurance, CT)", "Gilet, triangle, extincteur",
+    "Petite trousse : bougies, courroie, fusibles, outils", "Téléphone de l'assistance noté"];
+  function ecranDepart(vid, edition) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    const liste = v.checklist || DEPART;
+    entete("Avant de partir", `#v/${vid}`);
+    if (edition) {
+      vue.innerHTML = `<p class="meta">Un élément par ligne. Adaptez la liste à votre voiture.</p><form id="f">
+        <textarea name="l" rows="14">${esc(liste.join("\n"))}</textarea><button class="btn plein">Enregistrer</button>
+        <button type="button" class="btn second plein" id="defaut">Revenir à la liste d'origine</button></form>`;
+      $("#f").onsubmit = async (e) => { e.preventDefault();
+        await majVehicule(vid, { checklist: new FormData(e.target).get("l").split("\n").map((x) => x.trim()).filter(Boolean) }); ecranDepart(vid); };
+      $("#defaut").onclick = async () => { await majVehicule(vid, { checklist: null }); ecranDepart(vid); };
+      return;
+    }
+    vue.innerHTML = `<p class="meta">Cochez au fur et à mesure. ${(v.memo || {}).pneus_av ? `Pneus : ${esc(v.memo.pneus_av)} bar à l'avant, ${esc(v.memo.pneus_ar || "?")} à l'arrière.` : ""}</p>
+      <div class="carte">${liste.map((x, i) => `<label class="case ligne-fiche"><input type="checkbox" data-i="${i}"> ${esc(x)}</label>`).join("")}</div>
+      <p class="meta" id="compte" aria-live="polite">0 sur ${liste.length}</p>
+      <div class="actions"><a class="btn plein" href="#v/${vid}/bord" id="ok" hidden>✓ Tout est bon : noter la sortie</a>
+      <button type="button" class="btn second" id="modif">Modifier la liste</button></div>`;
+    const cases = [...vue.querySelectorAll("[data-i]")];
+    cases.forEach((c) => c.onchange = () => { const n = cases.filter((x) => x.checked).length;
+      $("#compte").textContent = `${n} sur ${liste.length}`; $("#ok").hidden = n < liste.length; });
+    $("#modif").onclick = () => ecranDepart(vid, true);
+  }
+
+  // ---------- Bon de travaux pour le garagiste ----------
+  function ecranBon(vid) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    entete("Bon pour le garage", `#v/${vid}`);
+    const c = chiffres(v), m = v.memo || {};
+    const demandes = [...suiviEntretien(v).filter((o) => o.etat === "a_faire" || o.etat === "bientot").map((o) => o.nom),
+      ...(v.surveillance || []).map((it) => it.nom + (it.note ? ` (${it.note})` : "")),
+      ...(v.courses || []).map((x) => `Fournir / poser : ${x.nom}${x.reference ? " (réf. " + x.reference + ")" : ""}`)];
+    const derniers = evenementsDe(vid).filter((e) => e.type !== "sortie" && e.type !== "releve_km").slice(0, 6);
+    vue.innerHTML = `<p class="meta noprint">Préparez votre passage au garage : modifiez la liste, puis imprimez ou partagez la fiche.</p>
+      <div class="carte"><h2 style="margin-top:0">${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" ") || v.nom)}</h2>
+      <p class="meta">Immat. ${esc(v.immatriculation || "—")} · Châssis ${esc(v.vin || "—")} · Compteur ${km(c.km) || "—"} · ${fr(aujourdhui())}</p>
+      <label>Travaux demandés (un par ligne)<textarea id="demandes" rows="7">${esc(demandes.map((x) => "- " + x).join("\n"))}</textarea></label>
+      <label>Remarques<textarea id="remarques" rows="3" placeholder="ex. : bruit au freinage, me rappeler avant tout dépassement de devis"></textarea></label>
+      ${Object.keys(m).length ? `<h3>À savoir sur la voiture</h3><p class="meta">${MEMO.flatMap(([, cs]) => cs).filter(([k]) => m[k] && k !== "cles").map(([k, l]) => `${l} : ${esc(m[k])}`).join(" · ")}</p>` : ""}
+      ${derniers.length ? `<h3>Derniers travaux</h3>${derniers.map((e) => `<div class="meta">${fr(e.date)} · ${esc(e.titre)}${e.km != null ? " · " + km(e.km) : ""}${e.garage ? " · " + esc(e.garage) : ""}</div>`).join("")}` : ""}
+      </div><div class="actions noprint"><button class="btn" id="imprimer">Imprimer / PDF</button><button class="btn second" id="partager">Partager le texte</button></div>`;
+    const texte = () => [`${[v.marque, v.modele, v.annee].filter(Boolean).join(" ") || v.nom} — ${v.immatriculation || ""}`, `Compteur : ${km(c.km) || "—"}`, "",
+      "Travaux demandés :", $("#demandes").value, $("#remarques").value ? `\nRemarques : ${$("#remarques").value}` : "",
+      Object.keys(m).length ? "\nÀ savoir : " + MEMO.flatMap(([, cs]) => cs).filter(([k]) => m[k] && k !== "cles").map(([k, l]) => `${l} : ${m[k]}`).join(" ; ") : ""].join("\n").trim();
+    $("#imprimer").onclick = () => window.print();
+    $("#partager").onclick = (e) => partagerTexte(texte(), "Travaux à faire", e.target);
+  }
+
+  // ---------- Annonce de vente ----------
+  function texteAnnonce(v) {
+    const c = chiffres(v), ev = evenementsDe(v.id), docs = documentsDe(v.id);
+    const gros = ev.filter((e) => ["restauration", "reparation", "entretien"].includes(e.type) && e.titre)
+      .sort((a, b) => (Number(b.cout) || 0) - (Number(a.cout) || 0)).slice(0, 8).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const ffve = docs.some((d) => d.categorie === "ffve"), factures = docs.filter((d) => d.categorie === "facture").length;
+    const titre = [v.marque, v.modele, v.annee].filter(Boolean).join(" ") || v.nom;
+    return [`${titre}${c.km ? ` — ${nb(c.km)} km` : ""}`, "",
+      `À vendre : ${titre}${v.couleur ? `, ${v.couleur}` : ""}${v.puissance_fiscale ? `, ${v.puissance_fiscale} CV` : ""}${v.date_mec ? `, mise en circulation le ${fr(v.date_mec)}` : ""}.`,
+      [v.carte_grise_collection ? "Carte grise de collection." : "", v.ct_prochain && v.ct_prochain > aujourdhui() ? `Contrôle technique valable jusqu'au ${fr(v.ct_prochain)}.` : "",
+        v.moteur_origine ? "Moteur d'origine (numéros concordants)." : "", ffve ? "Attestation FFVE." : ""].filter(Boolean).join(" "),
+      v.date_achat ? `Dans mes mains depuis ${v.date_achat.slice(0, 4)}, entretenue régulièrement.` : "",
+      "", gros.length ? "Principaux travaux :" : "", ...gros.map((e) => `- ${e.date ? e.date.slice(0, 4) + " : " : ""}${e.titre}${e.garage ? ` (${e.garage})` : ""}`),
+      "", c.depenses ? `Plus de ${nb(Math.floor(c.depenses / 100) * 100)} € de travaux justifiés.` : "",
+      factures ? `Dossier complet : ${factures} facture${factures > 1 ? "s" : ""}${docs.length > factures ? " et documents" : ""}, historique à disposition.` : "",
+      "", "Prix : … €", "Visible à … ; essai possible pour acheteur sérieux."].filter((x, i, a) => x !== "" || a[i - 1] !== "").join("\n").trim();
+  }
+  function ecranAnnonce(vid) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    entete("Annonce de vente", `#v/${vid}`);
+    vue.innerHTML = `<p class="meta">Un premier jet rédigé d'après la fiche, les travaux et les documents. Complétez le prix et le lieu, relisez, puis copiez-le dans votre annonce.
+      Pour les acheteurs, le <a href="#v/${vid}/dossier">dossier de vente</a> regroupe l'historique et les factures.</p>
+      <textarea id="annonce" rows="22">${esc(texteAnnonce(v))}</textarea>
+      <div class="actions"><button class="btn" id="copier">Copier</button><button class="btn second" id="partager">Partager</button>
+      <button class="btn second" id="refaire">Recommencer</button></div>`;
+    $("#copier").onclick = (e) => copierTexte($("#annonce").value, e.target);
+    $("#partager").onclick = (e) => partagerTexte($("#annonce").value, "Annonce", e.target);
+    $("#refaire").onclick = () => { $("#annonce").value = texteAnnonce(etat.vehicules.get(vid)); };
+  }
+
+  // ---------- Pièces à acheter (liste de courses) ----------
+  function ecranCourses(vid) {
+    const v = vehiculeOuAccueil(vid); if (!v) return;
+    entete("À acheter · " + v.nom, `#v/${vid}`);
+    const l = v.courses || [], total = l.reduce((s, x) => s + (Number(x.prix) || 0), 0);
+    vue.innerHTML = `<p class="meta">Notez les pièces à commander. Touchez « Acheté » : la pièce passe dans « Pièces » avec la date du jour.</p>
+      ${l.map((x) => `<div class="carte"><div class="titre-garage"><span><b>${esc(x.nom)}</b><span class="meta" style="display:block">${esc([x.reference ? "Réf. " + x.reference : "", x.fournisseur, x.prix ? "≈ " + euros(x.prix) : ""].filter(Boolean).join(" · "))}</span></span>
+        <span class="boutons-petits"><button type="button" class="btn petit" data-achete="${x.id}">Acheté</button><button type="button" class="btn danger petit" data-sup="${x.id}">×</button></span></div></div>`).join("")
+        || `<p class="vide">Rien à acheter pour l'instant.</p>`}
+      ${total ? `<p><b>Budget estimé : ${euros(total)}</b></p>` : ""}
+      <form id="f" class="carte"><label>Pièce *<input name="nom" required placeholder="ex. : Kit d'embrayage"></label>
+        <div class="deux"><label>Référence<input name="reference"></label><label>Prix estimé (€)<input name="prix" type="number" step="0.01" inputmode="decimal"></label></div>
+        <label>Où l'acheter<input name="fournisseur" list="fourn"></label>
+        <datalist id="fourn">${contacts.filter((c) => c.type === "fournisseur" || c.type === "garage").map((c) => `<option value="${esc(c.nom)}">`).join("")}</datalist>
+        <button class="btn plein">Ajouter à la liste</button></form>
+      ${l.length ? `<div class="actions"><button class="btn second plein" id="partager">Partager la liste</button></div>` : ""}`;
+    const enr = (courses) => majVehicule(vid, { courses });
+    $("#f").onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target);
+      await enr([...l, { id: nouvelId(), nom: fd.get("nom").trim(), reference: fd.get("reference").trim(), prix: nombre(fd.get("prix")), fournisseur: fd.get("fournisseur").trim() }]); ecranCourses(vid); };
+    vue.querySelectorAll("[data-sup]").forEach((b) => b.onclick = async () => { await enr(l.filter((x) => x.id !== b.dataset.sup)); ecranCourses(vid); });
+    vue.querySelectorAll("[data-achete]").forEach((b) => b.onclick = async () => {
+      const x = l.find((y) => y.id === b.dataset.achete), prix = prompt(`Prix payé pour « ${x.nom} » (€) :`, x.prix ?? "");
+      if (prix === null) return;
+      const vv = etat.vehicules.get(vid);
+      await sauver("vehicules", { ...vv, courses: (vv.courses || []).filter((y) => y.id !== x.id),
+        pieces: [...(vv.pieces || []), { id: nouvelId(), nom: x.nom, reference: x.reference || "", fournisseur: x.fournisseur || "",
+          prix: nombre(String(prix).replace(",", ".")), date: aujourdhui(), notes: "" }] });
+      ecranCourses(vid);
+    });
+    const bp = $("#partager"); if (bp) bp.onclick = (e) => partagerTexte(`${v.nom} — pièces à acheter\n` + l.map((x) => `- ${x.nom}${x.reference ? " (réf. " + x.reference + ")" : ""}${x.fournisseur ? " — " + x.fournisseur : ""}`).join("\n"), "Pièces à acheter", e.target);
+  }
+
+  // ---------- Âge, collection, anniversaire ----------
+  function ageVoiture(v) {
+    const d = v.date_mec || (v.annee ? `${v.annee}-01-01` : null); if (!d) return null;
+    const auj = aujourdhui(); let a = Number(auj.slice(0, 4)) - Number(d.slice(0, 4)); if (v.date_mec && auj.slice(5) < d.slice(5)) a--;
+    return { ans: a, anniv: !!v.date_mec && auj.slice(5, 7) === d.slice(5, 7) };
+  }
+  function bandeauAge(v) {
+    const a = ageVoiture(v); if (!a) return "";
+    if (a.anniv) return `<div class="bandeau">🎂 ${esc(v.nom)} fête ses ${a.ans + (aujourdhui().slice(5) < v.date_mec.slice(5) ? 1 : 0)} ans ce mois-ci (mise en circulation le ${fr(v.date_mec)}).</div>`;
+    if (a.ans >= 30 && !v.carte_grise_collection) return `<div class="bandeau">Plus de 30 ans : elle peut passer en carte grise de collection (attestation FFVE, CT tous les 5 ans).</div>`;
+    if (a.ans >= 28 && a.ans < 30) return `<div class="bandeau">Dans ${30 - a.ans} an${30 - a.ans > 1 ? "s" : ""}, elle pourra passer en carte grise de collection.</div>`;
+    return "";
+  }
+
+  // ---------- Bilan de l'année (accueil) ----------
+  function bilanAnnee() {
+    const an = aujourdhui().slice(0, 4), vs = actifs("vehicules");
+    if (!vs.length) return "";
+    let kmAn = 0, trav = 0, carbu = 0, sorties = 0, prime = 0;
+    for (const v of vs) {
+      kmAn += kmCetteAnnee(v); carbu += statsCarburant(v).anneeEuros; prime += Number(v.prime_assurance) || 0;
+      for (const e of evenementsDe(v.id)) if ((e.date || "").startsWith(an)) { trav += Number(e.cout) || 0; if (e.type === "sortie") sorties++; }
+    }
+    const total = trav + carbu + prime;
+    return `<h2>Mon année ${an}</h2><div class="chiffres carte">
+      <div><b>${nb(kmAn)} km</b><span>parcourus</span></div><div><b>${sorties}</b><span>sortie${sorties > 1 ? "s" : ""}</span></div>
+      <div><b>${euros(trav) || "0 €"}</b><span>de travaux</span></div><div><b>${euros(carbu) || "0 €"}</b><span>de carburant</span></div>
+      ${prime ? `<div><b>${euros(prime)}</b><span>d'assurance</span></div>` : ""}
+      <div><b>${euros(total) || "0 €"}</b><span>au total${kmAn ? ` · ${n2(total / kmAn, 2)} €/km` : ""}</span></div></div>`;
+  }
+
+  // ---------- Export tableur (CSV lisible par Numbers et Excel) ----------
+  async function exporterTableur(bouton) {
+    const cel = (x) => { const s = x == null ? "" : String(x); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const num = (x) => x == null || x === "" ? "" : String(x).replace(".", ",");
+    const lignes = [["Voiture", "Date", "Type", "Intitulé", "Kilométrage", "Coût (€)", "Garage", "Détail"].join(";")];
+    for (const v of actifs("vehicules")) {
+      for (const e of evenementsDe(v.id).slice().reverse()) lignes.push([v.nom, e.date, TYPES[e.type] || e.type, e.titre, e.km, num(e.cout), e.garage, e.description].map((x, i) => i === 5 ? x : cel(x)).join(";"));
+      for (const p of v.pleins || []) lignes.push([v.nom, p.date, "Carburant", `Plein ${num(p.litres)} L${p.carburant ? " " + p.carburant : ""}`, p.km, num(p.prix), p.station, p.complet === false ? "partiel" : "complet"].map((x, i) => i === 5 ? x : cel(x)).join(";"));
+      for (const p of v.pieces || []) lignes.push([v.nom, p.date, "Pièce", p.nom, "", num(p.prix), p.fournisseur, p.reference ? "Réf. " + p.reference : ""].map((x, i) => i === 5 ? x : cel(x)).join(";"));
+    }
+    const nom = `garage-${aujourdhui()}.csv`, f = new File(["﻿" + lignes.join("\r\n")], nom, { type: "text/csv" });
+    try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: nom }); return; } } catch (e) { if (e.name === "AbortError") return; }
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(f), download: nom }); a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    if (bouton) bouton.textContent = "✓ Fichier créé";
+  }
+
   // ---------- Écrans ----------
   function entete(titre, retour) {
     $("#titre").textContent = titre;
@@ -468,7 +760,7 @@
 
   // ---------- Kilométrage annuel autorisé par l'assurance ----------
   function kmCetteAnnee(v) {
-    const an = aujourdhui().slice(0, 4), ev = evenementsDe(v.id).filter((e) => e.km != null && e.date);
+    const an = aujourdhui().slice(0, 4), ev = [...evenementsDe(v.id), ...(v.pleins || [])].filter((e) => e.km != null && e.km !== "" && e.date);
     const dans = ev.filter((e) => e.date.startsWith(an)).map((e) => Number(e.km));
     if (!dans.length) return 0;
     const avant = ev.filter((e) => e.date < an).map((e) => Number(e.km));
@@ -546,7 +838,9 @@
       <div><b>${esc([v.marque, v.modele, v.annee].filter(Boolean).join(" ") || v.nom)}</b>
       <div class="meta">${v.assurance_echeance ? `Assurance jusqu'au ${fr(v.assurance_echeance)}` : ""}${v.ct_prochain ? ` · CT valable jusqu'au ${fr(v.ct_prochain)}` : ""}</div></div></div>
       ${blocs.map(([t, d]) => `<h2>${t}</h2>${d ? `<a href="#doc/${d.id}"><img class="grand-doc" data-doc="${d.id}" alt="${t}"></a>`
-        : `<p class="vide">Pas encore de document. <a href="#v/${vid}/document">Ajouter</a></p>`}`).join("")}`;
+        : `<p class="vide">Pas encore de document. <a href="#v/${vid}/document">Ajouter</a></p>`}`).join("")}
+      ${(v.memo || {}).pneus_av ? `<p class="meta">Pneus : ${esc(v.memo.pneus_av)} bar AV · ${esc(v.memo.pneus_ar || "?")} bar AR</p>` : ""}
+      <div class="raccourcis"><a href="#v/${vid}/memo">🔧 Mémo technique</a><a href="#v/${vid}/depart">✅ Avant de partir</a></div>`;
     libererImages(); chargerImages(vue);
   }
 
@@ -638,7 +932,18 @@
       <div class="barre"><div style="width:${Math.round(totalAn(an) / max * 100)}%"></div></div><b>${euros(totalAn(an))}</b></div>
       <div class="meta detail-an">${Object.entries(parAn[an]).map(([vid, x]) => `${esc(etat.vehicules.get(vid)?.nom || "?")} : ${euros(x)}`).join(" · ")}</div>`).join("")
       || `<p class="vide">Aucune dépense enregistrée.</p>`}
-      <h2>Par voiture</h2>${lignesVoiture || `<p class="vide">Aucune voiture.</p>`}`;
+      <h2>Par voiture</h2>${lignesVoiture || `<p class="vide">Aucune voiture.</p>`}
+      <h2>Par type de travaux</h2>${(() => { const t = {};
+        for (const e of actifs("evenements")) if (e.cout && etat.vehicules.get(e.vehicule_id) && !etat.vehicules.get(e.vehicule_id).supprime) t[e.type] = (t[e.type] || 0) + Number(e.cout);
+        const m = Math.max(1, ...Object.values(t));
+        return Object.entries(t).sort((a, b) => b[1] - a[1]).map(([k, x]) => `<div class="barre-ligne"><span class="date">${esc(TYPES[k] || k)}</span>
+          <div class="barre"><div style="width:${Math.round(x / m * 100)}%"></div></div><b>${euros(x)}</b></div>`).join("") || `<p class="vide">—</p>`; })()}
+      <h2>Carburant</h2>${vs.map((v) => { const s = statsCarburant(v); return s.pleins.length ? `<div class="ligne-fiche"><span><b>${esc(v.nom)}</b>
+        <span class="meta" style="display:block">${s.conso ? n2(s.conso) + " L/100 km · " : ""}${euros(s.anneeEuros) || "0 €"} cette année</span></span><b>${euros(s.totPrix)}</b></div>` : ""; }).join("")
+        || `<p class="vide">Notez vos pleins dans le « Carnet de bord » de chaque voiture.</p>`}
+      <div class="actions"><button class="btn second plein" id="csv">Exporter pour Numbers ou Excel (CSV)</button></div>
+      <p class="meta">Toutes les interventions, pleins et pièces, une ligne par élément.</p>`;
+    $("#csv").onclick = (e) => exporterTableur(e.target);
   }
 
   // ---------- Calendrier (.ics) ----------
@@ -725,6 +1030,7 @@
       <form id="fRech"><input id="chercher" type="search" placeholder="Rechercher : embrayage, Dupont…" aria-label="Rechercher"></form>
       ${vs.length ? `<div class="titre-garage"><h2>À surveiller</h2><a class="btn second petit" href="#surveillance">Modifier</a></div>
         ${al.map((a) => ligneAlerte(a)).join("") || `<p class="vide">Rien à surveiller pour l'instant.</p>`}` : ""}
+      ${bilanAnnee()}
       </div><div class="titre-garage"><h2>Le garage</h2>
       ${vs.length ? `<button type="button" class="btn second petit" id="gerer">${modeGestion ? "Annuler" : "Gérer"}</button>` : ""}</div>
       ${modeGestion ? `<div class="bandeau">Cochez les voitures à supprimer, puis touchez « Supprimer ». Leurs interventions et documents seront aussi effacés.</div>` : ""}
@@ -763,7 +1069,8 @@
     entete(v.nom, "#");
     const c = chiffres(v), ev = evenementsDe(vid), docs = documentsDe(vid);
     const al = alertes().filter((a) => a.v.id === vid);
-    const ident = [["Modèle", [v.marque, v.modele, v.annee].filter(Boolean).join(" ")], ["Immatriculation", v.immatriculation],
+    const ident = [["Modèle", [v.marque, v.modele, v.annee].filter(Boolean).join(" ")], ["Immatriculation", v.immatriculation], ["Mise en circulation", fr(v.date_mec)], ["Couleur", v.couleur],
+      ["Puissance fiscale", v.puissance_fiscale ? v.puissance_fiscale + " CV" : ""],
       ["Châssis", v.vin], ["Moteur", v.numero_moteur ? `${v.numero_moteur} ${v.moteur_origine ? "(d'origine)" : "(non d'origine)"}` : ""],
       ["Carte grise", v.carte_grise_collection ? "Collection" : "Normale"], ["Achetée le", fr(v.date_achat)],
       ["Km à l'achat", km(v.km_achat)], ["Prix d'achat", euros(v.prix_achat)], ["Prochain CT", fr(v.ct_prochain)],
@@ -778,7 +1085,9 @@
       <div><b>${euros(c.depenses) || "0 €"}</b><span>travaux</span></div>
       <div><b>${euros(c.total) || "0 €"}</b><span>investi au total</span></div>
       ${v.valeur_agreee ? `<div><b>${euros(v.valeur_agreee)}</b><span>valeur agréée</span></div>` : ""}
+      ${ageVoiture(v) ? `<div><b>${ageVoiture(v).ans} ans</b><span>d'âge</span></div>` : ""}
       ${v.km_max_annuel ? `<div><b>${nb(kmCetteAnnee(v))} / ${nb(v.km_max_annuel)}</b><span>km cette année</span></div>` : ""}</div>
+      ${bandeauAge(v)}
       ${etatHivernage(v) ? `<div class="bandeau">En hivernage depuis le ${fr(etatHivernage(v).date)}.</div>` : ""}
       ${al.map((a) => ligneAlerte(a, false)).join("")}
       <a class="lien-petit" href="#surveillance/${vid}">${(v.surveillance || []).length ? `Éléments à surveiller (${v.surveillance.length})` : "+ Ajouter un élément à surveiller"}</a>
@@ -786,12 +1095,14 @@
       <a class="btn second" href="#v/${vid}/document">+ Document</a>
       <label class="btn second" style="position:relative">+ Photos<input type="file" id="ajPhotos" multiple accept="image/*" style="position:absolute;inset:0;opacity:0;min-height:0"></label></div>
       <div class="raccourcis"><a href="#controle/${vid}">Contrôle routier</a><a href="#v/${vid}/hivernage">${etatHivernage(v) ? "Remise en route" : "Hivernage"}</a>
-      <a href="#v/${vid}/pieces">Pièces (${(v.pieces || []).length})</a><a href="#v/${vid}/dossier">Dossier de vente</a></div>
+      <a href="#v/${vid}/pieces">Pièces (${(v.pieces || []).length})</a><a href="#v/${vid}/dossier">Dossier de vente</a>
+      <a href="#v/${vid}/bord">⛽ Carnet de bord</a><a href="#v/${vid}/memo">🔧 Mémo technique</a><a href="#v/${vid}/depart">✅ Avant de partir</a>
+      <a href="#v/${vid}/courses">🛒 À acheter${(v.courses || []).length ? ` (${v.courses.length})` : ""}</a><a href="#v/${vid}/bon">📝 Bon pour le garage</a><a href="#v/${vid}/annonce">🏷️ Annonce de vente</a></div>
       <div class="colonnes"><section><h2>Chronologie</h2>
       ${ev.length ? `<ul class="frise">${ev.map((e) => {
         const dj = docs.filter((d) => d.evenement_id === e.id);
         return `<li><span class="date">${fr(e.date)}</span><span class="tag">${esc(TYPES[e.type] || e.type)}</span>
-        <div><b>${esc(e.titre)}</b></div>${e.description ? `<div>${esc(e.description)}</div>` : ""}
+        <div><b>${esc(e.titre)}</b></div>${e.description ? `<div style="white-space:pre-line">${esc(e.description)}</div>` : ""}
         <div class="meta">${[km(e.km), esc(e.garage), euros(e.cout)].filter(Boolean).join(" · ")}
         ${dj.map((d) => ` · <a href="#doc/${d.id}">${esc(d.titre)}</a>`).join("")}
         · <a href="#" data-sup-evt="${e.id}" style="color:var(--urgent)">supprimer</a></div></li>`; }).join("")}</ul>`
@@ -828,10 +1139,11 @@
   }
 
   const CHAMPS_V = [["nom", "Nom / surnom *", "text"], ["marque", "Marque", "text"], ["modele", "Modèle", "text"],
-    ["annee", "Année", "number"], ["immatriculation", "Immatriculation", "text"], ["vin", "N° de châssis", "text"],
+    ["annee", "Année", "number"], ["date_mec", "Première mise en circulation", "date"], ["couleur", "Couleur", "text"],
+    ["puissance_fiscale", "Puissance fiscale (CV)", "number"], ["immatriculation", "Immatriculation", "text"], ["vin", "N° de châssis", "text"],
     ["numero_moteur", "N° moteur", "text"], ["date_achat", "Date d'achat", "date"], ["km_achat", "Km à l'achat", "number"],
     ["prix_achat", "Prix d'achat (€)", "number"], ["ct_prochain", "Prochain contrôle technique", "date"],
-    ["assureur", "Assureur", "text"], ["assurance_echeance", "Échéance assurance", "date"], ["valeur_agreee", "Valeur agréée (€)", "number"],
+    ["assureur", "Assureur", "text"], ["assurance_echeance", "Échéance assurance", "date"], ["valeur_agreee", "Valeur agréée (€)", "number"], ["prime_assurance", "Prime d'assurance annuelle (€)", "number"],
     ["km_max_annuel", "Kilométrage annuel autorisé par l'assurance", "number"]];
 
   function ecranFormVehicule(vid) {
@@ -2015,6 +2327,12 @@
     else if ((m = h.match(/^surveillance\/([\w-]+)$/))) ecranSurveillance(m[1]);
     else if ((m = h.match(/^surveillance\/([\w-]+)\/([\w-]+)$/))) ecranElementSurv(m[1], m[2]);
     else if ((m = h.match(/^v\/([\w-]+)\/dossier$/))) ecranDossier(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/bord$/))) ecranBord(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/memo$/))) ecranMemo(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/depart$/))) ecranDepart(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/bon$/))) ecranBon(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/courses$/))) ecranCourses(m[1]);
+    else if ((m = h.match(/^v\/([\w-]+)\/annonce$/))) ecranAnnonce(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/modifier$/))) ecranFormVehicule(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/intervention$/))) ecranIntervention(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/document$/))) ecranDocument(m[1]);

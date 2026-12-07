@@ -183,3 +183,21 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
     une répétition (« tous les … mois ») et un bouton « C'est fait » qui reporte la date et l'inscrit dans la chronologie.
     Sans date, l'élément reste affiché comme pense-bête. Les éléments datés partent aussi dans Rappels et le Calendrier.
 - Les réglages et vos éléments sont inclus dans la sauvegarde.
+
+## Version 18
+Sur chaque voiture, de nouveaux raccourcis :
+- **⛽ Carnet de bord** : pleins (litres, prix, compteur) avec la consommation réelle aux 100 km, le prix moyen du litre
+  et le coût du carburant ; sorties et rallyes (distance, météo, remarques sur la voiture).
+- **🔧 Mémo technique** : pression des pneus, huile et quantité, références des filtres, bougies, allumage, batterie,
+  carburant… Partageable, et rappelé dans le contrôle routier et la check-list.
+- **✅ Avant de partir** : check-list à cocher (niveaux, pneus, éclairage, papiers, trousse), modifiable.
+- **🛒 À acheter** : liste des pièces à commander, budget estimé ; « Acheté » la range dans « Pièces ».
+- **📝 Bon pour le garage** : fiche prête pour le garagiste (travaux à faire, éléments surveillés, pièces à poser,
+  mémo, derniers travaux), à imprimer ou partager.
+- **🏷️ Annonce de vente** : texte rédigé d'après la fiche, les travaux et les factures, à copier dans votre annonce.
+Et aussi :
+- **Mon année** sur l'accueil : km parcourus, sorties, travaux, carburant, assurance, coût total et coût au km.
+- **Âge de la voiture**, anniversaire de mise en circulation, rappel du passage possible en carte grise de collection.
+- Nouveaux champs : mise en circulation, couleur, puissance fiscale, prime d'assurance annuelle.
+- **Dépenses** : répartition par type de travaux, carburant par voiture, **export pour Numbers ou Excel** (CSV).
+- Les montants affichent les centimes (29,40 €). Le détail des interventions garde ses retours à la ligne.
