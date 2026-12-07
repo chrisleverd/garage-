@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "16";
-  const DATE_VERSION = "06/12/2026 (v16)";
+  const VERSION_APPLI = "17";
+  const DATE_VERSION = "07/12/2026 (v17)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -72,6 +72,7 @@
     derniereSauvegarde = (await lire("meta", "derniereSauvegarde")) || 0;
     contacts = (await lire("meta", "contacts")) || [];
     garagesConnus = (await lire("meta", "garagesConnus")) || {};
+    reglagesSurv = fusionSurv(await lire("meta", "surveillance"));
     await compterAValider();
     try { await navigator.storage?.persist?.(); } catch { /* facultatif */ }
   }
@@ -131,7 +132,7 @@
     try {
       const donnees = { format: "garage-sauvegarde", version: 1, date: Date.now(), tables: {}, fichiers: {} };
       for (const t of TABLES) donnees.tables[t] = [...etat[t].values()].map(({ _sale, ...r }) => r);
-      donnees.contacts = contacts; donnees.garagesConnus = garagesConnus;
+      donnees.contacts = contacts; donnees.garagesConnus = garagesConnus; donnees.surveillance = reglagesSurv;
       for (const d of actifs("documents")) {
         const f = await lire("fichiers", d.id);
         if (f) donnees.fichiers[d.id] = { type: f.blob.type, data: await enBase64(f.blob) };
@@ -170,6 +171,7 @@
       const ids = new Set(contacts.map((c) => c.id));
       contacts = [...contacts, ...donnees.contacts.filter((c) => !ids.has(c.id))]; await enregistrerContacts();
     }
+    if (donnees.surveillance && (donnees.surveillance.maj || 0) > (reglagesSurv.maj || 0)) { reglagesSurv = fusionSurv(donnees.surveillance); await ecrire("meta", reglagesSurv, "surveillance"); }
     if (donnees.garagesConnus) { garagesConnus = { ...donnees.garagesConnus, ...garagesConnus }; await ecrire("meta", garagesConnus, "garagesConnus"); }
     for (const [id, f] of Object.entries(donnees.fichiers || {})) {
       if (!(await lire("fichiers", id)) && etat.documents.get(id) && !etat.documents.get(id).supprime)
@@ -192,34 +194,174 @@
     return { km: kms.length ? Math.max(...kms.map(Number)) : v.km_achat, depenses: dep,
              total: (Number(v.prix_achat) || 0) + dep, nbDocs: documentsDe(v.id).length };
   }
-  function alertes() {
-    const sortie = [];
+  // ---------- « À surveiller » : réglages, éléments masqués, éléments personnels ----------
+  // Réglages communs (seuils, types suivis, alertes masquées) dans meta ; éléments personnels
+  // rangés sur chaque voiture (v.surveillance) : ils partent donc dans la sauvegarde.
+  const SURV_DEFAUT = { ct: { on: true, jours: 60 }, assurance: { on: true, jours: 30 }, entretien: { on: true },
+    km: { on: true, pct: 80 }, hivernage: { on: true }, sauvegarde: { on: true, jours: 14 }, masques: {} };
+  let reglagesSurv = structuredClone(SURV_DEFAUT);
+  const fusionSurv = (r) => { const o = structuredClone(SURV_DEFAUT);
+    for (const k of Object.keys(r || {})) o[k] = k === "masques" ? { ...(r.masques || {}) } : { ...o[k], ...r[k] }; return o; };
+  async function enregistrerSurv() { reglagesSurv.maj = Date.now(); await ecrire("meta", reglagesSurv, "surveillance"); }
+  const estMasque = (cle) => { const m = reglagesSurv.masques[cle]; return !!m && (m === "toujours" || m > aujourdhui()); };
+  // Élément personnel : prochaine date, en tenant compte de la répétition (« tous les … mois »)
+  function etatPerso(v, it) {
+    const kmAct = chiffres(v).km, auj = aujourdhui(), rappel = Number(it.rappel_jours ?? 30);
+    let n = null, t = it.nom;
+    if (it.date) {
+      const j = joursAvant(it.date);
+      if (j < 0) { n = "urgent"; t += ` : dépassé depuis le ${fr(it.date)}`; }
+      else if (j <= rappel) { n = "bientot"; t += j === 0 ? " : aujourd'hui" : ` : dans ${j} jour${j > 1 ? "s" : ""} (${fr(it.date)})`; }
+    }
+    if (it.km && kmAct != null) {
+      const reste = Number(it.km) - kmAct;
+      if (reste <= 0) { n = "urgent"; t = `${it.nom} : ${nb(it.km)} km atteints`; }
+      else if (reste <= 500 && n !== "urgent") { n = "bientot"; t = `${it.nom} : dans ${nb(reste)} km`; }
+    }
+    if (!it.date && !it.km) n = "bientot"; // simple note à garder sous les yeux
+    if (n && it.note) t += ` — ${it.note}`;
+    return n ? { n, t, auj } : null;
+  }
+
+  function alertes(tout = false) {
+    const R = reglagesSurv, sortie = [];
+    const ajout = (v, n, t, cle, lien) => sortie.push({ v, n, t, cle, lien, masque: estMasque(cle) });
     for (const v of actifs("vehicules")) {
-      if (v.ct_prochain) {
-        const j = joursAvant(v.ct_prochain);
-        if (j < 0) sortie.push({ v, n: "urgent", t: `Contrôle technique dépassé depuis ${-j} jours` });
-        else if (j <= 60) sortie.push({ v, n: "bientot", t: `Contrôle technique dans ${j} jours (${fr(v.ct_prochain)})` });
+      const fiche = `#v/${v.id}/modifier`;
+      if (R.ct.on && v.ct_prochain) {
+        const j = joursAvant(v.ct_prochain), cle = `ct:${v.id}:${v.ct_prochain}`;
+        if (j < 0) ajout(v, "urgent", `Contrôle technique dépassé depuis ${-j} jours`, cle, fiche);
+        else if (j <= R.ct.jours) ajout(v, "bientot", `Contrôle technique dans ${j} jours (${fr(v.ct_prochain)})`, cle, fiche);
       }
-      if (v.assurance_echeance) {
-        const j = joursAvant(v.assurance_echeance);
-        if (j < 0) sortie.push({ v, n: "urgent", t: "Échéance d'assurance dépassée" });
-        else if (j <= 30) sortie.push({ v, n: "bientot", t: `Échéance d'assurance dans ${j} jours` });
+      if (R.assurance.on && v.assurance_echeance) {
+        const j = joursAvant(v.assurance_echeance), cle = `as:${v.id}:${v.assurance_echeance}`;
+        if (j < 0) ajout(v, "urgent", "Échéance d'assurance dépassée", cle, fiche);
+        else if (j <= R.assurance.jours) ajout(v, "bientot", `Échéance d'assurance dans ${j} jours`, cle, fiche);
       }
-      for (const op of suiviEntretien(v)) {
-        if (op.etat === "a_faire") sortie.push({ v, n: "bientot", t: `${op.nom} à faire${op.prochaineDate ? ` (prévue le ${fr(op.prochaineDate)})` : ""}` });
+      if (R.entretien.on) for (const op of suiviEntretien(v)) {
+        if (op.etat === "a_faire") ajout(v, "bientot", `${op.nom} à faire${op.prochaineDate ? ` (prévue le ${fr(op.prochaineDate)})` : ""}`,
+          `op:${v.id}:${op.nom}:${op.prochaineDate || op.prochainKm || ""}`, `#v/${v.id}/plan`);
       }
-      if (v.km_max_annuel) {
-        const fait = kmCetteAnnee(v), lim = Number(v.km_max_annuel);
-        if (fait >= lim) sortie.push({ v, n: "urgent", t: `Assurance : ${nb(fait)} km cette année, plafond de ${nb(lim)} km dépassé` });
-        else if (fait >= lim * 0.8) sortie.push({ v, n: "bientot", t: `Assurance : ${nb(fait)} km cette année sur ${nb(lim)} autorisés` });
+      if (R.km.on && v.km_max_annuel) {
+        const fait = kmCetteAnnee(v), lim = Number(v.km_max_annuel), cle = `km:${v.id}:${aujourdhui().slice(0, 4)}`;
+        if (fait >= lim) ajout(v, "urgent", `Assurance : ${nb(fait)} km cette année, plafond de ${nb(lim)} km dépassé`, cle + ":plein", fiche);
+        else if (fait >= lim * R.km.pct / 100) ajout(v, "bientot", `Assurance : ${nb(fait)} km cette année sur ${nb(lim)} autorisés`, cle, fiche);
       }
       const h = etatHivernage(v);
-      if (h && aujourdhui().slice(5) >= "03-15" && aujourdhui().slice(5) <= "06-30") sortie.push({ v, n: "bientot", t: "En hivernage : c'est la saison de la remise en route" });
+      if (R.hivernage.on && h && aujourdhui().slice(5) >= "03-15" && aujourdhui().slice(5) <= "06-30")
+        ajout(v, "bientot", "En hivernage : c'est la saison de la remise en route", `hiv:${v.id}:${aujourdhui().slice(0, 4)}`, `#v/${v.id}/hivernage`);
+      for (const it of v.surveillance || []) {
+        const e = etatPerso(v, it);
+        if (e) ajout(v, e.n, e.t, `perso:${it.id}:${it.date || ""}:${it.km || ""}`, `#surveillance/${v.id}/${it.id}`);
+      }
     }
     const jours = derniereSauvegarde ? Math.floor((Date.now() - derniereSauvegarde) / 86400000) : null;
-    if (actifs("vehicules").length && (jours === null || jours > 14))
-      sortie.unshift({ v: { nom: "Sauvegarde" }, n: "urgent", t: jours === null ? "Aucune sauvegarde n'a encore été faite" : `Dernière sauvegarde il y a ${jours} jours` });
-    return sortie.sort((a, b) => (a.n === "urgent" ? 0 : 1) - (b.n === "urgent" ? 0 : 1));
+    if (R.sauvegarde.on && actifs("vehicules").length && (jours === null || jours > R.sauvegarde.jours))
+      sortie.unshift({ v: { nom: "Sauvegarde" }, n: "urgent", t: jours === null ? "Aucune sauvegarde n'a encore été faite" : `Dernière sauvegarde il y a ${jours} jours`,
+        cle: "sauvegarde", lien: "#sauvegarde", masque: false });
+    return sortie.filter((a) => tout || !a.masque).sort((a, b) => (a.n === "urgent" ? 0 : 1) - (b.n === "urgent" ? 0 : 1));
+  }
+  const ligneAlerte = (a, avecNom = true) => `<a class="alerte ${a.n} lien-alerte" href="${a.lien}"><span>${avecNom ? `<b>${esc(a.v.nom)}</b> — ` : ""}${esc(a.t)}</span><span>›</span></a>`;
+
+  // ---------- Écran « À surveiller » : quoi surveiller, quand prévenir, masquer, éléments personnels ----------
+  const IDEES_SURV = ["Charger la batterie", "Pression des pneus", "Âge des pneus", "Fuite d'huile", "Liquide de frein", "Niveau de liquide de refroidissement",
+    "Rouille sous la voiture", "Graissage", "Cotisation au club", "Vignette Crit'Air", "Faire rouler la voiture"];
+  function ecranSurveillance(vid) {
+    const v = vid ? etat.vehicules.get(vid) : null;
+    if (vid && (!v || v.supprime)) { location.hash = "surveillance"; return; }
+    entete("À surveiller", vid ? `#v/${vid}` : "#");
+    const R = reglagesSurv, voitures = vid ? [v] : actifs("vehicules");
+    const al = alertes(true).filter((a) => !vid || a.v.id === vid);
+    const caseR = (k, txt, champ) => `<div class="carte op"><label class="case"><input type="checkbox" name="${k}" ${R[k].on ? "checked" : ""}> ${txt}</label>${champ || ""}</div>`;
+    vue.innerHTML = `<p class="meta">Touchez une alerte pour corriger ce qu'elle concerne. Vous pouvez aussi la repousser, la masquer,
+      choisir ce que l'appli surveille et ajouter vos propres éléments (batterie, pneus, petite fuite…).</p>
+      <h2>Alertes en cours (${al.length})</h2>
+      ${al.map((a) => `<div class="carte op ${a.masque ? "masquee" : ""}">${ligneAlerte(a, !vid)}
+        ${a.cle === "sauvegarde" ? `<p class="meta">Pour ne plus la voir : faites une sauvegarde, ou réglez le délai plus bas.</p>`
+        : a.masque ? `<p class="meta">Masquée ${reglagesSurv.masques[a.cle] === "toujours" ? "définitivement" : `jusqu'au ${fr(reglagesSurv.masques[a.cle])}`}</p>
+          <button type="button" class="btn second petit" data-masque="${esc(a.cle)}" data-duree="0">Réafficher</button>`
+        : `<div class="boutons-petits"><button type="button" class="btn second petit" data-masque="${esc(a.cle)}" data-duree="7">Dans 1 semaine</button>
+          <button type="button" class="btn second petit" data-masque="${esc(a.cle)}" data-duree="30">Dans 1 mois</button>
+          <button type="button" class="btn second petit" data-masque="${esc(a.cle)}" data-duree="toujours">Ne plus afficher</button></div>`}</div>`).join("")
+        || `<p class="vide">Aucune alerte pour l'instant.</p>`}
+      <h2>Mes éléments à surveiller</h2>
+      ${voitures.map((x) => `${voitures.length > 1 ? `<h3>${esc(x.nom)}</h3>` : ""}
+        ${(x.surveillance || []).map((it) => `<a class="carte lien-alerte" href="#surveillance/${x.id}/${it.id}"><span><b>${esc(it.nom)}</b>
+          <span class="meta" style="display:block">${esc([it.date ? fr(it.date) : "", it.km ? km(it.km) : "", it.repeter_mois ? (Number(it.repeter_mois) === 1 ? "tous les mois" : `tous les ${it.repeter_mois} mois`) : "", it.note].filter(Boolean).join(" · ")) || "Sans date"}</span></span><span>›</span></a>`).join("")}
+        <a class="btn second petit" href="#surveillance/${x.id}/nouveau">+ Ajouter${voitures.length > 1 ? ` pour ${esc(x.nom)}` : ""}</a>`).join("")
+        || `<p class="vide">Ajoutez d'abord une voiture.</p>`}
+      ${vid ? `<p><a class="lien-petit" href="#surveillance">Régler ce que l'appli surveille pour toutes les voitures</a></p>` : `
+      <h2>Ce que l'appli surveille</h2>
+      <form id="fR">
+        ${caseR("ct", "Contrôle technique", `<label>Prévenir … jours avant<input name="ct_jours" type="number" inputmode="numeric" min="0" value="${R.ct.jours}"></label>`)}
+        ${caseR("assurance", "Échéance d'assurance", `<label>Prévenir … jours avant<input name="assurance_jours" type="number" inputmode="numeric" min="0" value="${R.assurance.jours}"></label>`)}
+        ${caseR("entretien", "Carnet d'entretien (vidange, courroie…)", `<a class="lien-petit" href="#">Les intervalles se règlent sur chaque voiture : « Personnaliser le carnet ».</a>`)}
+        ${caseR("km", "Plafond de kilomètres de l'assurance", `<label>Prévenir à … % du plafond<input name="km_pct" type="number" inputmode="numeric" min="1" max="100" value="${R.km.pct}"></label>`)}
+        ${caseR("hivernage", "Remise en route après l'hivernage (15 mars – 30 juin)")}
+        ${caseR("sauvegarde", "Sauvegarde des données", `<label>Prévenir après … jours sans sauvegarde<input name="sauvegarde_jours" type="number" inputmode="numeric" min="1" value="${R.sauvegarde.jours}"></label>`)}
+        <button class="btn plein">Enregistrer les réglages</button>
+        ${Object.keys(R.masques).length ? `<button type="button" class="btn second plein" id="toutReafficher">${Object.keys(R.masques).length > 1 ? `Réafficher les ${Object.keys(R.masques).length} alertes masquées` : "Réafficher l'alerte masquée"}</button>` : ""}
+        <button type="button" class="btn second plein" id="defautR">Revenir aux réglages d'origine</button>
+      </form>`}`;
+    vue.querySelectorAll("[data-masque]").forEach((b) => b.onclick = async () => {
+      const d = b.dataset.duree;
+      if (d === "0") delete reglagesSurv.masques[b.dataset.masque];
+      else reglagesSurv.masques[b.dataset.masque] = d === "toujours" ? "toujours" : isoDe(new Date(Date.now() + Number(d) * 86400000));
+      await enregistrerSurv(); ecranSurveillance(vid);
+    });
+    const f = $("#fR");
+    if (f) {
+      f.querySelector("a[href='#']").onclick = (e) => { e.preventDefault(); location.hash = actifs("vehicules")[0] ? `v/${actifs("vehicules")[0].id}/plan` : ""; };
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const fd = new FormData(f), n = (k, def) => { const x = nombre(fd.get(k)); return x == null ? def : x; };
+        for (const k of ["ct", "assurance", "entretien", "km", "hivernage", "sauvegarde"]) reglagesSurv[k].on = fd.get(k) === "on";
+        reglagesSurv.ct.jours = n("ct_jours", 60); reglagesSurv.assurance.jours = n("assurance_jours", 30);
+        reglagesSurv.km.pct = Math.min(100, Math.max(1, n("km_pct", 80))); reglagesSurv.sauvegarde.jours = Math.max(1, n("sauvegarde_jours", 14));
+        await enregistrerSurv(); afficherStatut(); location.hash = "";
+      };
+      const t = $("#toutReafficher"); if (t) t.onclick = async () => { reglagesSurv.masques = {}; await enregistrerSurv(); ecranSurveillance(null); };
+      $("#defautR").onclick = async () => { if (!confirm("Revenir aux réglages d'origine ? Vos éléments personnels sont conservés.")) return;
+        reglagesSurv = structuredClone(SURV_DEFAUT); await enregistrerSurv(); ecranSurveillance(null); };
+    }
+  }
+  function ecranElementSurv(vid, iid) {
+    const v = etat.vehicules.get(vid);
+    if (!v || v.supprime) { location.hash = "surveillance"; return; }
+    const it = iid === "nouveau" ? { id: nouvelId(), rappel_jours: 30 } : (v.surveillance || []).find((x) => x.id === iid);
+    if (!it) { location.hash = `surveillance/${vid}`; return; }
+    entete(iid === "nouveau" ? "Nouvel élément" : "Élément à surveiller", `#surveillance/${vid}`);
+    vue.innerHTML = `<p class="meta">${esc(v.nom)} · Sans date ni kilométrage, l'élément reste affiché comme pense-bête.</p>
+      <form id="f"><label>Quoi surveiller *<input name="nom" list="idees" required value="${esc(it.nom || "")}" placeholder="ex. : Charger la batterie"></label>
+      <datalist id="idees">${IDEES_SURV.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
+      <div class="deux"><label>Pour le (date)<input type="date" name="date" value="${it.date || ""}"></label>
+      <label>ou à (km au compteur)<input name="km" type="number" inputmode="numeric" value="${it.km ?? ""}"></label></div>
+      <div class="deux"><label>Prévenir … jours avant<input name="rappel" type="number" inputmode="numeric" min="0" value="${it.rappel_jours ?? 30}"></label>
+      <label>Répéter tous les … mois<input name="repeter" type="number" inputmode="numeric" min="0" value="${it.repeter_mois ?? ""}" placeholder="non"></label></div>
+      <label>Note<textarea name="note" rows="2">${esc(it.note || "")}</textarea></label>
+      <button class="btn plein">Enregistrer</button></form>
+      ${iid !== "nouveau" ? `<div class="carte op"><b>C'est fait</b>
+        <p class="meta">${it.repeter_mois ? `La prochaine date sera reportée de ${it.repeter_mois} mois.` : "L'élément sera retiré de la liste."}</p>
+        <label class="case"><input type="checkbox" id="noter" checked> Noter dans la chronologie de la voiture</label>
+        <button type="button" class="btn second plein" id="fait">C'est fait aujourd'hui</button></div>
+        <button type="button" class="btn danger plein" id="sup">Supprimer cet élément</button>` : ""}`;
+    const enregistrer = async (n) => {
+      const vv = etat.vehicules.get(vid), liste = (vv.surveillance || []).filter((x) => x.id !== it.id);
+      await sauver("vehicules", { ...vv, surveillance: n ? [...liste, n] : liste });
+    };
+    $("#f").onsubmit = async (e) => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      await enregistrer({ ...it, nom: fd.get("nom").trim(), date: fd.get("date") || null, km: nombre(fd.get("km")),
+        rappel_jours: nombre(fd.get("rappel")) ?? 30, repeter_mois: nombre(fd.get("repeter")) || null, note: fd.get("note").trim() || null });
+      history.length > 1 ? history.back() : (location.hash = `surveillance/${vid}`);
+    };
+    if (iid === "nouveau") return;
+    $("#fait").onclick = async () => {
+      if ($("#noter").checked) await sauver("evenements", { id: nouvelId(), vehicule_id: vid, date: aujourdhui(), type: "entretien",
+        titre: it.nom, description: it.note || "", km: chiffres(v).km ?? null, cout: null, garage: null });
+      await enregistrer(it.repeter_mois ? { ...it, date: plusMois(aujourdhui(), Number(it.repeter_mois)) } : null);
+      location.hash = `surveillance/${vid}`;
+    };
+    $("#sup").onclick = async () => { if (!confirm(`Supprimer « ${it.nom} » ?`)) return; await enregistrer(null); location.hash = `surveillance/${vid}`; };
   }
 
   // ---------- Écrans ----------
@@ -581,7 +723,8 @@
       ${actifs("vehicules").length && (!derniereSauvegarde || Date.now() - derniereSauvegarde > 7 * 86400000) ? `<div class="bandeau lien-bandeau"><span>Pensez à sauvegarder vos données.</span>
         <button type="button" class="btn petit" id="sauverVite">Sauvegarder maintenant</button></div>` : ""}
       <form id="fRech"><input id="chercher" type="search" placeholder="Rechercher : embrayage, Dupont…" aria-label="Rechercher"></form>
-      ${al.length ? `<h2>À surveiller</h2>${al.map((a) => `<div class="alerte ${a.n}"><b>${esc(a.v.nom)}</b> — ${esc(a.t)}</div>`).join("")}` : ""}
+      ${vs.length ? `<div class="titre-garage"><h2>À surveiller</h2><a class="btn second petit" href="#surveillance">Modifier</a></div>
+        ${al.map((a) => ligneAlerte(a)).join("") || `<p class="vide">Rien à surveiller pour l'instant.</p>`}` : ""}
       </div><div class="titre-garage"><h2>Le garage</h2>
       ${vs.length ? `<button type="button" class="btn second petit" id="gerer">${modeGestion ? "Annuler" : "Gérer"}</button>` : ""}</div>
       ${modeGestion ? `<div class="bandeau">Cochez les voitures à supprimer, puis touchez « Supprimer ». Leurs interventions et documents seront aussi effacés.</div>` : ""}
@@ -637,7 +780,8 @@
       ${v.valeur_agreee ? `<div><b>${euros(v.valeur_agreee)}</b><span>valeur agréée</span></div>` : ""}
       ${v.km_max_annuel ? `<div><b>${nb(kmCetteAnnee(v))} / ${nb(v.km_max_annuel)}</b><span>km cette année</span></div>` : ""}</div>
       ${etatHivernage(v) ? `<div class="bandeau">En hivernage depuis le ${fr(etatHivernage(v).date)}.</div>` : ""}
-      ${al.map((a) => `<div class="alerte ${a.n}">${esc(a.t)}</div>`).join("")}
+      ${al.map((a) => ligneAlerte(a, false)).join("")}
+      <a class="lien-petit" href="#surveillance/${vid}">${(v.surveillance || []).length ? `Éléments à surveiller (${v.surveillance.length})` : "+ Ajouter un élément à surveiller"}</a>
       <div class="actions"><a class="btn" href="#v/${vid}/intervention">+ Intervention</a>
       <a class="btn second" href="#v/${vid}/document">+ Document</a>
       <label class="btn second" style="position:relative">+ Photos<input type="file" id="ajPhotos" multiple accept="image/*" style="position:absolute;inset:0;opacity:0;min-height:0"></label></div>
@@ -1795,6 +1939,8 @@
       if (v.assurance_echeance) out.push({ cle: `as-${v.id}-${v.assurance_echeance}`, titre: `${v.nom} : échéance d'assurance le ${fr(v.assurance_echeance)}`, date: moinsJours(v.assurance_echeance, 15) });
       for (const op of suiviEntretien(v)) if (op.prochaineDate)
         out.push({ cle: `op-${op.nom}-${v.id}-${op.prochaineDate}`, titre: `${v.nom} : ${op.nom.toLowerCase()} à prévoir`, date: op.prochaineDate });
+      for (const it of v.surveillance || []) if (it.date)
+        out.push({ cle: `perso-${it.id}-${it.date}`, titre: `${v.nom} : ${it.nom}`, date: moinsJours(it.date, Math.min(Number(it.rappel_jours ?? 30), 7)) });
       const h = etatHivernage(v);
       if (h) { const an = Number(h.date.slice(0, 4)) + (h.date.slice(5) > "03-15" ? 1 : 0);
         out.push({ cle: `printemps-${v.id}-${an}`, titre: `${v.nom} : remise en route après l'hivernage`, date: `${an}-03-15` }); }
@@ -1865,6 +2011,9 @@
     else if (h === "importer") ecranImporter();
     else if (h === "valider") ecranValider();
     else if (h === "rappels") ecranRappels();
+    else if (h === "surveillance") ecranSurveillance(null);
+    else if ((m = h.match(/^surveillance\/([\w-]+)$/))) ecranSurveillance(m[1]);
+    else if ((m = h.match(/^surveillance\/([\w-]+)\/([\w-]+)$/))) ecranElementSurv(m[1], m[2]);
     else if ((m = h.match(/^v\/([\w-]+)\/dossier$/))) ecranDossier(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/modifier$/))) ecranFormVehicule(m[1]);
     else if ((m = h.match(/^v\/([\w-]+)\/intervention$/))) ecranIntervention(m[1]);

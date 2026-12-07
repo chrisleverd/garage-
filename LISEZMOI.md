@@ -173,3 +173,13 @@ s'ajouter sans rien ressaisir : le fichier de sauvegarde servira de passerelle.
 ## Version 16
 - Les **PDF s'affichent** dans l'appli : dans le dossier de vente (toutes les pages, à l'écran et à l'impression),
   dans l'aperçu d'un document et dans les documents à valider. Avant, l'iPhone ne montrait qu'une case « PDF ».
+
+## Version 17
+- **« À surveiller » se modifie** (bouton « Modifier » sur l'accueil, lien sur chaque voiture) :
+  - toucher une alerte ouvre ce qu'elle concerne (fiche de la voiture, carnet d'entretien, hivernage, sauvegarde) ;
+  - chaque alerte peut être repoussée d'une semaine ou d'un mois, ou masquée ; elle revient d'elle-même si sa date change ;
+  - vous choisissez ce que l'appli surveille et quand prévenir (jours avant le CT ou l'assurance, % du plafond de km, délai de sauvegarde) ;
+  - **vos propres éléments** par voiture : batterie, pneus, petite fuite, cotisation au club… avec une date ou un kilométrage,
+    une répétition (« tous les … mois ») et un bouton « C'est fait » qui reporte la date et l'inscrit dans la chronologie.
+    Sans date, l'élément reste affiché comme pense-bête. Les éléments datés partent aussi dans Rappels et le Calendrier.
+- Les réglages et vos éléments sont inclus dans la sauvegarde.
