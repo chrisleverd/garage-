@@ -6,8 +6,8 @@
 "use strict";
 {
   // Numéro de version affiché dans l'appli (à changer avec VERSION dans sw.js)
-  const VERSION_APPLI = "18";
-  const DATE_VERSION = "07/12/2026 (v18)";
+  const VERSION_APPLI = "19";
+  const DATE_VERSION = "13/12/2026 (v19)";
   const TABLES = ["vehicules", "evenements", "documents"];
   const TYPES = {
     entretien: "Entretien", reparation: "Réparation", restauration: "Restauration",
@@ -88,6 +88,7 @@
     etat[table].set(obj.id, obj);
     await ecrire(table, obj);
     afficherStatut();
+    planifierSynchro();
   }
   async function supprimer(table, id) {
     const o = etat[table].get(id);
@@ -112,7 +113,7 @@
     const b = $("#statut"), n = await modifsDepuisSauvegarde();
     const jours = derniereSauvegarde ? Math.floor((Date.now() - derniereSauvegarde) / 86400000) : null;
     b.className = "";
-    if (!n && derniereSauvegarde) b.textContent = "✓ Sauvegardé";
+    if (!n && derniereSauvegarde) b.textContent = synchroDispo ? "✓ Copié sur le PC" : "✓ Sauvegardé";
     else if (!n) b.textContent = "Sauvegarde";
     else { b.textContent = `${n} non sauvegardé${n > 1 ? "s" : ""}`; b.className = jours === null || jours > 14 ? "erreur" : "attente"; }
   }
@@ -180,8 +181,64 @@
       if (!(await lire("fichiers", id)) && etat.documents.get(id) && !etat.documents.get(id).supprime)
         await ecrire("fichiers", { blob: deBase64(f.data, f.type) }, id);
     }
+    planifierSynchro();
     return n;
   }
+
+  // ---------- Synchronisation avec l'assistant du PC (version 19) ----------
+  // Seulement quand l'appli est ouverte depuis l'assistant (même adresse que lui) :
+  // les données vont dans le PC de la maison, jamais ailleurs (la page l'interdit toujours).
+  // Chaque fiche garde sa date de modification : la plus récente gagne, sur le PC comme ici.
+  let synchroDispo = null, synchroMinuteur = null, synchroEnCours = false;
+  async function assistantPresent() {
+    if (synchroDispo) return true;
+    try { const r = await fetch("../api/garage/ping", { cache: "no-store" }); synchroDispo = r.ok && (await r.json()).assistant === true; }
+    catch { synchroDispo = false; }
+    return synchroDispo;
+  }
+  function planifierSynchro() { clearTimeout(synchroMinuteur); synchroMinuteur = setTimeout(synchroniser, 2500); }
+  async function synchroniser() {
+    if (synchroEnCours || !(await assistantPresent())) return;
+    synchroEnCours = true;
+    try {
+      const envoi = { format: "garage-synchro", version: 1, date: Date.now(), tables: {}, contacts, garagesConnus, surveillance: reglagesSurv,
+        alertes: alertes().filter((a) => a.cle !== "sauvegarde").map((a) => ({ vehicule: a.v.nom || "", vehicule_id: a.v.id || "", niveau: a.n, texte: a.t })) };
+      for (const t of TABLES) envoi.tables[t] = [...etat[t].values()].map(({ _sale, ...r }) => r);
+      const r = await fetch("../api/garage/synchro", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(envoi) });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const rep = await r.json();
+      let recu = 0;
+      for (const t of TABLES) for (const o of (rep.tables || {})[t] || []) {
+        const actuel = etat[t].get(o.id);
+        if (actuel && actuel.maj >= o.maj) continue;
+        etat[t].set(o.id, o); await ecrire(t, o); recu++;
+        if (t === "documents" && o.supprime) await effacer("fichiers", o.id);
+      }
+      if (Array.isArray(rep.contacts)) {
+        const ids = new Set(contacts.map((c) => c.id)), nv = rep.contacts.filter((c) => !ids.has(c.id));
+        if (nv.length) { contacts = [...contacts, ...nv]; await ecrire("meta", contacts, "contacts"); recu++; }
+      }
+      if (rep.surveillance && (rep.surveillance.maj || 0) > (reglagesSurv.maj || 0)) { reglagesSurv = fusionSurv(rep.surveillance); await ecrire("meta", reglagesSurv, "surveillance"); recu++; }
+      if (rep.garagesConnus) { garagesConnus = { ...rep.garagesConnus, ...garagesConnus }; await ecrire("meta", garagesConnus, "garagesConnus"); }
+      // Fichiers (factures, photos) : envoie ceux que le PC n'a pas, récupère ceux qui manquent ici
+      const surPC = new Set(rep.fichiers || []);
+      for (const d of actifs("documents")) {
+        const f = await lire("fichiers", d.id);
+        if (f && !surPC.has(d.id)) {
+          await fetch(`../api/garage/fichier/${d.id}`, { method: "POST", headers: { "Content-Type": f.blob.type || "application/octet-stream" }, body: f.blob });
+        } else if (!f && surPC.has(d.id)) {
+          const rf = await fetch(`../api/garage/fichier/${d.id}`);
+          if (rf.ok) await ecrire("fichiers", { blob: await rf.blob() }, d.id);
+        }
+      }
+      derniereSauvegarde = Date.now();
+      await ecrire("meta", derniereSauvegarde, "derniereSauvegarde");
+      await afficherStatut();
+      if (recu && !/nouveau|modifier|intervention|document|valider/.test(location.hash)) rendre();
+    } catch { /* PC éteint ou injoignable : on réessaiera à la prochaine modification ou ouverture */ }
+    finally { synchroEnCours = false; }
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") planifierSynchro(); });
 
   // ---------- Calculs ----------
   function evenementsDe(vid) {
@@ -205,7 +262,7 @@
   let reglagesSurv = structuredClone(SURV_DEFAUT);
   const fusionSurv = (r) => { const o = structuredClone(SURV_DEFAUT);
     for (const k of Object.keys(r || {})) o[k] = k === "masques" ? { ...(r.masques || {}) } : { ...o[k], ...r[k] }; return o; };
-  async function enregistrerSurv() { reglagesSurv.maj = Date.now(); await ecrire("meta", reglagesSurv, "surveillance"); }
+  async function enregistrerSurv() { reglagesSurv.maj = Date.now(); await ecrire("meta", reglagesSurv, "surveillance"); planifierSynchro(); }
   const estMasque = (cle) => { const m = reglagesSurv.masques[cle]; return !!m && (m === "toujours" || m > aujourdhui()); };
   // Élément personnel : prochaine date, en tenant compte de la répétition (« tous les … mois »)
   function etatPerso(v, it) {
@@ -875,7 +932,7 @@
   // ---------- Carnet d'adresses ----------
   let contacts = [];
   const TYPES_CONTACT = { garage: "Garage", fournisseur: "Fournisseur de pièces", club: "Club", expert: "Expert / assureur", autre: "Autre" };
-  async function enregistrerContacts() { await ecrire("meta", contacts, "contacts"); await ecrire("meta", Date.now(), "contactsMaj"); }
+  async function enregistrerContacts() { await ecrire("meta", contacts, "contacts"); await ecrire("meta", Date.now(), "contactsMaj"); planifierSynchro(); }
   function ecranContacts(editId) {
     entete("Carnet d'adresses", "#");
     const c = editId ? contacts.find((x) => x.id === editId) || {} : {};
@@ -2344,7 +2401,7 @@
 
   // ---------- Démarrage ----------
   addEventListener("hashchange", () => { rendre(); scrollTo(0, 0); });
-  charger().then(() => { rendre(); afficherStatut(); })
+  charger().then(() => { rendre(); afficherStatut(); synchroniser(); })
     .catch((err) => { vue.innerHTML = `<p class="alerte urgent">Stockage indisponible sur ce téléphone : ${esc(err.message)}</p>`; });
 
   // Mises à jour : quand une nouvelle version est publiée, un bandeau propose de l'installer

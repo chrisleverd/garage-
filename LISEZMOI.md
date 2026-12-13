@@ -201,3 +201,14 @@ Et aussi :
 - Nouveaux champs : mise en circulation, couleur, puissance fiscale, prime d'assurance annuelle.
 - **Dépenses** : répartition par type de travaux, carburant par voiture, **export pour Numbers ou Excel** (CSV).
 - Les montants affichent les centimes (29,40 €). Le détail des interventions garde ses retours à la ligne.
+
+## Version 19 (13/12/2026) — Garage intégré à l'assistant
+- L'appli peut maintenant être ouverte **depuis l'assistant de la maison** (onglet Garage de l'assistant,
+  adresse `…/garage/`). Ouverte de cette façon, elle **copie automatiquement vos données sur le PC**
+  après chaque changement (fiches, interventions, pleins, factures et photos), et récupère celles saisies
+  sur un autre iPhone. Le bouton en haut indique alors « ✓ Copié sur le PC ».
+- Les échéances (contrôle technique, assurance, entretien, éléments à surveiller) et les dépenses
+  (travaux, carburant) apparaissent dans l'assistant : Aujourd'hui, Ma semaine, Budget, Bilan, Recherche.
+- Ouverte depuis GitHub Pages comme avant, l'appli fonctionne exactement comme la version 18 (rien n'est envoyé).
+- Pour passer de l'ancienne adresse à l'assistant : dans l'ancienne appli, **Sauvegarde → Créer une sauvegarde** ;
+  dans l'appli ouverte depuis l'assistant, **Sauvegarde → Choisir un fichier**. Tout est repris, puis copié sur le PC.
